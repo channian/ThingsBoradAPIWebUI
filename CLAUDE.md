@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
+> **Picking this project up?** Read **`docs/HANDOFF.md` first** — current state, how to rebuild the test environment (PostgreSQL + role are not persistent), what is verified on a real Gateway vs only on the fake, open items, and the working rules the user expects (Traditional Chinese; discuss before changing behavior; verify independently).
+
 **Pure-Kepware** point management system integrating PostgreSQL + Kepware API Gateway + Collector. A FastAPI backend serves a Vue 3 SPA frontend (no build step) for a 6-step Kepware import flow plus batch delete, DB query, and IO mapping.
 
 > **This project no longer integrates with ThingsBoard.** It was migrated from a "ThingsBoard + Kepware hybrid" to pure Kepware. Several identifiers still carry a `tb_` / `tb-` prefix from that era but now refer to **Kepware** concepts — see **Legacy naming glossary** below. There is no TB runtime code, client, env var, URL, or token left (`app/tb_client.py` was removed).

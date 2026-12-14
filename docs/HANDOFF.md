@@ -1,0 +1,170 @@
+# 交接文件（Handoff）— Kepware 點位管理系統（KIS）
+
+> 撰寫時間：2026-12-14　｜　對應 commit：`5c66d4f`（分支 `claude/kepware-web-interface-l3WXm`）
+> 給接手的模型／工程師：**先讀完「一、先做這些」與「七、必須遵守的工作方式」再動手。**
+> 本文件描述「現在的真實狀態」；專案的程式結構與規則在 `CLAUDE.md`，歷史決策在 `docs/PLAN_optimization_roadmap.md`。
+
+---
+
+## 一、先做這些（15 分鐘內）
+
+1. **確認 Git 狀態**：只在分支 `claude/kepware-web-interface-l3WXm` 開發、提交、推送（它同時是 GitHub 預設分支）。**不要推到其他分支，使用者沒要求就不要開 PR。**
+2. **重建測試環境**（容器重建後 `.venv`、資料庫、測試角色都不會保留，已實際驗證下列步驟可得到綠燈基線）：
+   ```bash
+   cd /home/user/ThingsBoradAPIWebUI
+   python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+   pg_ctlcluster 16 main start                     # 容器重啟後 PostgreSQL 一定是停的
+   su postgres -c "psql -c \"CREATE ROLE kis_test LOGIN CREATEDB PASSWORD 'kis_test_pw'\""
+   su postgres -c "psql -c \"CREATE DATABASE kis_test OWNER kis_test\""
+   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望：664 passed（約 2 分鐘）
+   ```
+3. **⚠️ 看到「N skipped」就代表資料庫沒起來、DB 測試沒有真的跑**（我在這次工作中因此被騙過好幾次）。`pg_isready` 不通就先起資料庫，再重跑，**不要拿 skipped 當驗證**。
+4. 讀：`CLAUDE.md`（架構、導出規則、所有機制的「為什麼」）→ 本文件 → `docs/PLAN_optimization_roadmap.md` 的 **§八、§九 與最後的「狀態總覽」**。
+   - roadmap 前半（§二、§三）是 7 月的舊盤點，**數字已過時**（例如寫 main.py 1873 行，現在 3108 行）；以 §八 之後為準。
+5. **不要主動開始任何會改變行為的修改。** 先問使用者要做哪一項（見「五、待辦」）。
+6. 注意：這個 clone 可能是**淺層**的（`git rev-parse --is-shallow-repository` 為 true，目前只有 50 個 commit、最早到 6/30）。需要完整歷史時 `git fetch --unshallow`；文中提到的較早 commit（如 `154ac7b`）在淺層 clone 裡可能查不到。
+
+---
+
+## 二、專案一句話
+
+純 Kepware 點位管理系統：FastAPI 後端 + Vue 3 單頁前端（無建置步驟）+ PostgreSQL + Kepware API Gateway + Collector。
+六步驟匯入流程：CSV 上傳 → 暫存 → Kepware 建點 → PG 正式表（+Collector DB）→ Kepware Scale → Collector Reload，另有批次刪除、查詢、IO Mapping。
+（專案曾是 ThingsBoard+Kepware 混合，已改純 Kepware，部分識別字仍帶 `tb_` 前綴，見 CLAUDE.md 的 glossary，**不是 bug**。）
+
+規模：`app/main.py` 3108 行、`app/pg_client.py` 1643 行、`static/js/app.js` 1419 行、`static/index.html` 1432 行；23 個測試檔（另有 4 個輔助模組：`conftest.py`、`fake_kepware.py`、`exec_helpers.py`、`ast_utils.py`）、664 項測試。
+
+---
+
+## 三、這一輪做了什麼（2026-09-25 ～ 2026-11-22）
+
+**起因**：Kepware 原本只有單一網段（一台 Gateway），現在進入第二個網段（第二台 Gateway）的部署階段，所以回頭檢視系統。**使用者決定：同一套 KIS 管理多個網段／園區。**
+
+| 主題 | 內容 | 主要 commit |
+|---|---|---|
+| 測試與文件 | 還原遺失的 7 月驗收測試成 pytest；API_SCHEMA.md、CLAUDE.md 同步；Step 3/5/刪除的行為測試（假 Kepware） | `8ac22e2` `0e362c1` `ae9e9ba` |
+| 安全鎖 | `app/safety.py`：單次批次點數上限（建點/Scale 10000、刪除 2000）、每台 Gateway 佇列深度 5，環境變數 `KIS_LIMIT_*` 可調 | `e1f3420` |
+| **自動路由** | `app/gateway_router.py`：依 **channel（各 Gateway 結構快取）× 棟別/園區對應表（`gateway_route_map`）** 交叉檢查決定每筆點位送哪台；兩者矛盾、同 channel 在多台、兩邊都查不到 → **擋下不送，絕不退回預設 Gateway**；只有 1 台 Gateway 時走 `single` 旁路（行為同舊版）。順手修 G7（`kw-override` 改部分更新） | `bc294a8` |
+| **排隊／取消** | `app/gateway_queue.py`（每台一條 FIFO，同台排隊、不同台並行）、`app/gateway_jobs.py`（一個請求＝一個 task_id、每台一條執行緒）。**取代舊的 409 鎖**；可取消（排隊中立即退出、執行中處理完當前筆停止，已成功的點照常寫回狀態） | `083c02c` `08740ec` |
+| 前端 | Gateway 選單新增「自動」（預設）、推導表 Gateway 欄與路由狀態、排隊／分台進度／取消／作業佇列面板、設定頁「Gateway 對應表」 | `7c4d171` |
+| `not_applied` 警告 | Kepware 逐屬性套用，HTTP 200＋`success:true` 時 `data.not_applied` 仍可能列出沒套用的屬性。Step 3/5 **只記錄警告、不改判定**（`summary.details`，`kind=not_applied`），前端顯示黃色提示 | `22851da` |
+| 資料型態下拉 | Step 3 的 data_type 下拉只把 **1(Boolean)、7(DWord)、8(Float)** 列為「已確認」，其餘標「未驗證」（只提醒不禁止；常數 `KW_DATA_TYPES_CONFIRMED`） | `22851da` |
+| data_type 校正（後端） | `POST /api/kw/datatype-check`：檢查唯讀／校正需明確 ids／前 3 筆讀回斷路器。**已結案不做前端**（見「四」） | `a73cc11` `f9761fb` `5bbcfae` |
+| 探測腳本 | `scripts/kw_probe_tag.py`：唯讀，登入後讀取單一 Tag 並原樣印出 | `c900b68` |
+
+已解決的問題編號（roadmap §八）：G1（暫存資料不知屬於哪台）、G7、G8（手動 URL 鎖 key 未正規化）、G9（完成與釋放鎖的空窗）。
+
+---
+
+## 四、已用「真實 Gateway」確認的事實（使用者在網頁 API 工具實測，貼回 JSON）
+
+> 沙盒裡**沒有真的 Kepware**，所有自動測試都用 `tests/fake_kepware.py`。下列是目前**唯一**經真實環境確認過的行為；其他都只經假 Kepware 驗證。
+
+- **讀取單一 Tag**：`GET /api/config/channels/{ch}/devices/{dev}/tags/{tag}?tag_group=…`，回應是 `{"success","message","data":{…}}` 外殼；資料型態在 `data["servermain.TAG_DATA_TYPE"]`（數字）。**`servermain.TAG_SCALING_SCALED_DATA_TYPE` 是縮放輸出型態，是不同欄位，絕不可混用。** 沒調整 Scale 時它的 Kepware 預設值是 9(Double)。
+- **更新 Tag**：`PUT /api/config/tags`。**只送 `data_type`（加 channel/device/tag_name[/tag_group]）是部分更新**——描述、掃描週期、位址、讀寫權限、Scale 都不受影響（測試點與已設 Scale 的正式點都確認）。
+- **`PROJECT_ID` 是專案層欄位，每次修改專案就換一個值**，不是 Tag 屬性。`diff_tag_payloads` 用 `IGNORED_KEYS` 忽略它（否則斷路器第一筆就誤判中止——這是使用者實測才揪出的錯誤）。
+- **PUT 回 `success:true` 不代表都套用了**：看 `data.not_applied`（原因可能是有用戶端正在使用該點位、或屬性被停用/唯讀，例如縮放類型為無時縮放參數無法設定）。
+- Step 5 的 PUT **一直都帶 `data_type`**：在 7/27 的 `5392d00`（data_type 預設 Float＋可覆寫）**之前就已經帶**，當時固定是 8（可用 `git show 5392d00^:app/main.py` 驗證；更早的歷史在淺層 clone 看不到，先前的完整 clone 曾追溯到 6/14）。所以 7/27 前用舊版建出來、data_type=0 的點，只要跑過 Step 5 就已被改成 8。使用者抽查兩個舊點（有 Scale／沒啟用 Scale）都是 8 → **「舊點 data_type=0 校正」結案**，沒有證據顯示還有 0 的點。
+- **資料型態編號只有 1、7、8 經使用者實測確認**；Gateway 文件的 2–6、9–15 未驗證。（我印象中 Kepware 原生 API 的編號表與 Gateway 文件不同，Gateway 可能自己做了轉換——**這只是印象，沒驗證，不可當依據**。）
+- Kepware Gateway 限速：滑動視窗約 60 次/分鐘（per 帳號+路徑），429 帶 `Retry-After`；系統預設 `delay=1.1s`。
+- 使用者的 KWH 點 Scale 輸出型態是 9(Double)，是同事設定時沒調整（停在預設），Step 5 固定送 8 是正確標準，**不要改**。
+
+---
+
+## 五、待辦與未決事項（**每一項都要先問使用者，不要自行決定**）
+
+### A. 最重要：上線前的真實環境驗證（使用者尚未做）
+**自動路由、排隊、取消、前端新畫面至今都只用假 Kepware 驗證過，使用者還沒在真實環境用過我們的程式**（他只用網頁 API 工具測過 Gateway 本身）。第二台 Gateway 上線時請協助使用者逐項確認：
+1. 更新程式後**重啟伺服器**（`ensure_schema` 會自動建 `gateway_route_map` 表；注意佇列在記憶體，重啟會遺失執行中/排隊中的任務）。
+2. 設定頁新增兩台 Gateway；**每台都要先按「同步全部 Gateway」**（結構快取是路由依據之一，沒同步時大量點位會顯示「無法判斷」）。
+3. 設定「Gateway 對應表」（棟別優先於園區）。
+4. Step 3 推導後，**看摘要列「無法判斷（不會送出）」是否為 0 或預期筆數**，再執行；**第一次只跑 1～3 筆**，到 Kepware 確認建在正確的那台。
+5. 測試排隊（同一台連送兩個任務）與取消。
+6. 改了對應表後要按「重新推導」才會更新預覽（會洗掉未儲存的編輯）。
+
+### B. 使用者決定「暫緩／觀察」
+| 項目 | 狀態 |
+|---|---|
+| Step 3/5 的 `not_applied` 是否要改判為失敗 | 目前只記錄。待使用者收集一陣子真實資料再決定（注意 Step 5 的 PUT 同時帶 `data_type`，可能常看到它被列為未套用，不一定是問題；也不確定重複送相同設定時 Kepware 會不會也列出 not_applied，直接判失敗可能誤殺） |
+| 資料型態 2–6、9–15 | 使用者確認更多型態後，只改 `app.js` 的 `KW_DATA_TYPES_CONFIRMED` |
+| G2：`.env` 的 `KW_GW_CA_BUNDLE`/`KW_GW_VERIFY_SSL` 對「DB 裡的 Gateway」無效（已實測：DB 的 `verify_ssl` 永遠是布林，client 只在收到 None 時才讀環境變數） | 降為低（兩台設定相同）。只有現場是靠「關閉 SSL 驗證」在連才值得補 |
+| G4：Collector 只有一組設定（`COLLECTOR_DB_DATABASE`/`COLLECTOR_RELOAD_URL`/`TOKEN`） | 使用者的規則：**依點位數拆分，超過約 20 萬點才分第二套 Collector**，且由 Collector 端自己判斷讀哪台 Kepware。到時再設計「Collector 設定檔」（比照 `kepware_gateway`） |
+
+### C. 已知小問題（都不急，無人要求就別動）
+- `batch_size <= 0` 會讓 Step 3/5/刪除 worker 除以零（該台整台記為失敗；`_datatype_worker` 有防護）。
+- `GET /api/history` 讀檔沒加鎖，任務剛結束瞬間理論上可能讀到寫到一半的 JSON。
+- 頂欄「KEPWARE GW · OFFLINE」恆為離線（Gateway 物件沒有 `status` 欄位，原本就如此）。
+- Step 5 沒有「同步結構」按鈕（只有 Step 3 有）；分台進度的 `failed` 狀態沒有在瀏覽器驗證過。
+- 取消的競態：取消發生在「建好總摘要之後、標記完成之前」時，端點回 200 但 `summary.cancelled` 為 false。取消也不會中斷進行中的那一次 Kepware HTTP 呼叫。
+- `task.events` 佇列沒人消費，隨 log 無限成長（既有問題）。
+- 推導表沒有分頁：3000 列約 7 秒、上限 10000 列會更慢。
+- 自動模式下，`scale_enabled=false` 的列若 channel 無法判斷，也會被當成 blocked（算失敗、維持 pending）——照規格實作，但可能讓人意外。
+- `ensure_schema` 是單一交易：全新資料庫若沒有預先建好 `scada_tag_config`，整批回滾，連使用者表都建不起來（只有 warning）。僅影響「新資料庫」情況。
+- 測試過程中發現（未確認是否影響正式環境）：`PGClient.upsert_location` 在測試庫會失敗（找不到 `uq_location` 約束）、`upsert_ownership` 也會失敗（`ownership_config` 沒有 `data_owner` 欄）。
+- FastAPI `on_event` 已棄用；`_cleanup_stop` 從不清除（正式環境無害）。
+
+### D. roadmap 更早的待辦（7 月盤點，使用者沒決定要不要做）
+P1-4 前端 `_apiFetch` 統一（目前用 monkey-patch `window.fetch`）、P2-2 `main.py` 拆 router（**現在 3108 行，比當初更值得拆**）、P2-3 `app.js` 模組化、P2-4 死代碼清理（`config_manager.py` 與 `/api/config/*` 是遺留，前端不呼叫）、P2-5 一致性小項、P3 功能候選（查詢條件儲存、暫存表 inline 編輯、匯入報告下載、使用者停用切換、Gateway 狀態偵測）。另有 `docs/DISCUSSION_kepware_gw_identity.md`（Gateway 身分 token 信任方式討論）尚未決定。
+
+---
+
+## 六、重要機制與「別踩」清單
+
+（細節在 CLAUDE.md，這裡只列最容易出錯的）
+
+1. **三個長任務端點的請求流程順序不可調換**：批次上限(422) → 推導(400 無資料) → 決定模式＋路由＋解析憑證（**必須在任何 enqueue 之前**）→ `create_task` → **同步** `enqueue_many`（`QueueFullError`→移除 task→429）→ `run_job`。enqueue 成功後、`run_job` 之前若出錯，**必須對每個 key `release` 並移除 task**，否則佇列頭永遠卡死。
+2. **憑證只放 `PartSpec.payload`，不放 `task.params`**；`GET /api/tasks/{id}` 與 `GET /api/kw/queue` 不可回傳 key、憑證、URL 內帳密。
+3. worker **不得呼叫 `push_complete`**；各 part 先 `release` 佇列再由最後一個 part `push_complete`（所以 `done=True` 時佇列必已清空，測試靠這個）。
+4. 排隊中的任務用**送出當下的推導快照**，不重新推導（刻意設計；排隊期間改了手動覆寫要取消重送）。輪到時只重查狀態欄位，跳過已被前一個任務處理的列。
+5. 路由：**絕不退回預設 Gateway**；`blocked` 的列維持 pending、不送出。
+6. data_type 校正：**絕不猜測、絕不寫入 0**（0 是要被校正掉的狀態）；`apply=true` 必須給非空 `ids`；`_record_not_applied` **絕不可丟例外**（它在「該筆已記為成功」之後呼叫，丟了會把成功的列翻成失敗）。
+7. `kw-override` 是**部分更新**（`model_fields_set`）：沒送的欄位不動；`tag_groups=""` 是「device 根層級覆寫」不是 NULL。
+8. `tests/test_api_doc_example.py` 會**直接抽出 `API_SCHEMA.md` 裡的 `run_and_wait` 範例程式來執行**——改那段文件會影響這個測試。
+9. **不要同時跑兩份 pytest**：共用 `kis_pytest` 資料庫，會互相 DROP。測試只會建立/刪除 `kis_pytest` 與 `kis_pytest_collector` 兩個庫（有護欄）。
+10. 純邏輯模組（`gateway_router`/`gateway_queue`/`gateway_jobs`/`safety`/`tag_datatype`）刻意不依賴 FastAPI/DB，有測試檢查 import 乾淨；維持這個性質。
+
+---
+
+## 七、必須遵守的工作方式（使用者的偏好，已多次確認）
+
+- **語言**：對話、程式註解、UI 文字一律**繁體中文**。
+- **先討論、確認後才改行為**（使用者原話：「我們討論確認完再修改」）。要改行為前先講清楚選項與你的建議，等使用者點頭。純文件、測試、純記錄類的改動不在此限。
+- **分工慣例**：使用者希望「由你指揮與驗收，Sonnet 執行作業」。若你有子代理可用，沿用此模式；**若沒有，就自己做，但驗收紀律不能省**：
+  - 子代理的回報**不要照單全收**：自己重跑全套測試（連跑 2～3 次，並行相關的看有無間歇失敗）、自己讀核心 diff、自己抽驗突變。
+  - 我實際靠獨立驗收抓到的問題（供參考）：子代理漏驗的「前後端串接」、測試因資料庫沒起來而被跳過卻被當成通過、`PROJECT_ID` 讓斷路器必然誤判。
+- **突變測試**是這個專案的品質標準：把已修好的行為故意改壞，確認測試會失敗，再還原。做法：用字串替換改 `app/*.py`、`python -B -m pytest -x`、**每次前後清 `__pycache__`**（曾因兩份檔案大小相同又同一秒寫入，Python 沿用舊 `.pyc` 而得到假結果）、結束時 `cp` 備份還原並用 `cmp` 逐位元組確認、`git status` 無殘留。**做突變時不要同時跑別的 pytest。**
+- **誠實回報**：測試失敗、被跳過、沒驗證到的部分都要明說。使用者很在意「哪些是真實驗證、哪些只是假資料驗證」。
+- **對正式環境保守**：任何會寫入 Kepware 的新功能，預設要有「先預覽/先只做 1 筆/斷路器」。使用者自己也是這樣測的。
+- **提交規範**：訊息用繁體中文、說明「為什麼」；結尾的 `Co-Authored-By` / `Claude-Session` 等歸屬行，依你這個 session 的系統提示指示加上。推送失敗（網路）才重試，退避 2/4/8/16 秒。
+- 每完成一個項目，更新 `docs/PLAN_optimization_roadmap.md` 的「狀態總覽」與 `CLAUDE.md` / `API_SCHEMA.md`（行為變更時），讓下一個人能直接接手。
+
+---
+
+## 八、驗證能力與限制
+
+**可以做的**
+- `pytest`（664 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
+- **真實瀏覽器驗證**：沙盒預裝 Chromium（`/opt/pw-browsers/chromium`，**不要執行 `playwright install`**）。做法：另建一個 venv 安裝 playwright（不要動專案的 `.venv`）、在同一個行程內用 uvicorn 啟動 `app.main:app`、把 `KepwareGatewayClient` 換成 `make_fake_kepware_client({URL: state})`、測試庫**只能用 `kis_pytest_ui`**（用完刪除）。
+
+**已經不在了（容器重建時遺失，因為當時放在暫存區、沒進 repo）**
+- 我之前寫的 Playwright 情境腳本（約 170 項瀏覽器檢查：Gateway 選單、推導表路由欄、排隊/取消、對應表設定、資料型態下拉、`not_applied` 警告顯示、前後端串接）與突變測試腳本。**重做前端相關改動時，需要重建一套**（可參考上面的做法與 `tests/fake_kepware.py`）；不重建就只能靠 `node --check static/js/app.js` 與人工，驗證力會明顯下降。
+
+**做不到的**
+- 對真實 Kepware／Gateway 的任何驗證。只能請使用者在他的環境實測並貼回結果（他習慣用 Gateway 的網頁 API 工具測，貼 JSON 給你）。
+
+---
+
+## 九、機密與安全提醒
+
+- 使用者在對話中貼過 **Gateway 的 admin JWT 與內網位址**。**沒有寫進 repo，也不要寫進任何文件或提交。** 若他又貼，提醒他 token 等同密碼。
+- `.env`（含 `KW_ENCRYPT_KEY`、`JWT_SECRET_KEY`、各種密碼）在 `.gitignore` 內，不要提交；範例在 `.env.example`（含 `KIS_LIMIT_*`）。
+- `data/` 目錄（CSV 上傳暫存、`history.json`、`config.json`）也被 `.gitignore`，是執行期資料。
+- Gateway 密碼以 Fernet 加密存在 `kepware_gateway`；`KW_ENCRYPT_KEY` 換了會得到明確的 400（請使用者重新輸入密碼），不是 500。
+
+---
+
+## 十、使用者怎麼測、你怎麼配合
+
+使用者的節奏：他在自己的環境測（網頁 API 工具或網頁介面），把原始 JSON／畫面結果貼回來，你據此修正。他的回報有時會有筆誤（例如曾把「Scale 輸出型態預設 9」說成「點位資料型態是 0」，**貼的 JSON 與文字矛盾時，先指出矛盾並請他釐清，不要猜**）。他的測試點 `K6A_3F_FMCS_TEST01` 是用完即丟的測試點（資料型態/Scale/描述已被他改過）。
+
+建議的第一個問題：「第二台 Gateway 的上線驗證（五之 A）你要我協助哪一步？還是想先處理其他待辦？」
