@@ -20,7 +20,7 @@ def test_job_reads_the_tag_created_on_each_gateway(api_client, admin_headers, ma
     assert [c["tag_name"] for c in a.create_tag_calls] == ["T1"]
     assert [c["tag_name"] for c in b.create_tag_calls] == ["T2", "T3"]
     calls = a.create_tag_calls + b.create_tag_calls
-    assert [c["address"] for c in calls] == ["ns=2;s=CHA.DEV1.2F.CHS.PLC.A", "D100", "ns=2;s=CHB.DEV1.PLC.C"]
+    assert [c["address"] for c in calls] == ["ns=2;s=PLC.A", "D100", "ns=2;s=PLC.C"]
     expected = {"T1": "ns=2;s=CHA.DEV1.2F.CHS.T1", "T2": "ns=2;s=CHB.DV.2F.PUMP.T2",
                 "T3": "ns=2;s=CHB.DEV1.T3"}
     preview = api_client.post("/api/pg/derive/pg", json={}, headers=admin_headers)

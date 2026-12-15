@@ -146,9 +146,14 @@ createApp({
             Object.assign(pgDerive, { data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '' })
             refForm.key = refForm.value = ''
             Object.assign(scaleDerive, { data: [], loading: false, executing: false, task: _newTask(), notBuiltCount: 0, derivedGw: undefined, derivedVer: 0 })
-            Object.assign(collectorState, { testing: false, reloading: false, status: null, message: '' })
+            Object.assign(collectorState, { testing: false, status: null, message: '' })
+            jobsRequest++; previewRequest++; clearTimeout(previewTimer)
+            Object.assign(jobs, { list: [], targets: {}, routes: {}, results: {}, selected: [],
+                loading: false, error: '', running: null, legacy: false })
+            jobForm.value = null
+            pgDerive.routes = {}; pgDerive.checking = false
             Object.assign(pgConn, { testing: false, status: '', statusText: '未連線' })
-            Object.assign(delState, { fileName: null, totalRows: 0, uploadId: null, dryRun: true, executing: false, task: _newTask(), resultDry: true })
+            Object.assign(delState, { fileName: null, totalRows: 0, uploadId: null, page: 0, executing: false, task: _newTask(), resultDry: true })
             Object.assign(dbQuery, { conditions: [{ field: 'tagname', op: 'contains', value: '' }], logic: 'AND', page: 0, totalPages: 0, total: 0, loading: false, exporting: false, results: [], sqlPreview: '' })
             Object.assign(ioMapping, { fileA: null, fileB: null, executing: false, mappingId: null, result: null, data: [], columns: [] })
             historyList.value = []
@@ -422,6 +427,7 @@ createApp({
         })
         watch(importStep, step => {
             if (step === 1) loadStaging()
+            if (step === 5) loadJobs()
         })
 
         async function loadStaging() {
@@ -810,6 +816,9 @@ createApp({
         }
 
         async function derivePg(keepResult = false) {
+            const seq = ++previewRequest
+            clearTimeout(previewTimer)
+            pgDerive.checking = false
             pgDerive.loading = true
             if (keepResult !== true) pgDerive.result = null
             pgDerive.data = []
@@ -821,32 +830,41 @@ createApp({
                 })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
+                if (seq !== previewRequest) return
+                pgDerive.routes = data.collector_routes || {}
                 pgDerive.collector = data.collector_enabled
                 pgDerive.data = (data.data || []).map(r => ({ ...r, initialTarget: r.target_table }))
             } catch (e) { alert('PG 推導失敗: ' + e.message) }
-            finally { pgDerive.loading = false }
+            finally { if (seq === previewRequest) pgDerive.loading = false }
         }
 
         async function executePg() {
-            if (!pgDerive.data.length || pgInvalid.value || pgDerive.executing || pgDerive.loading) return
+            if (pgDerive.checking || jobs.running !== null || !pgDerive.data.length || pgInvalid.value || pgDerive.executing || pgDerive.loading) return
             const warning = pgUnmapped.value ? `有 ${pgUnmapped.value} 筆缺少目標表對照，請確認已核對表內的建議或手動填入值。\n` : ''
-            if (!confirm(`${warning}確定要將 ${pgDerive.data.length} 筆資料寫入 PG 正式表${pgDerive.collector ? '及 Collector' : ''}？`)) return
+            const routeWarning = pgUnrouted.value ? `有 ${pgUnrouted.value} 筆查無唯一啟用的 Job，寫入後不會自動勾選 Reload。\n` : ''
+            if (!confirm(`${warning}${routeWarning}確定要將 ${pgDerive.data.length} 筆資料寫入 PG 正式表${pgDerive.collector ? '及 Collector' : ''}？`)) return
             const body = { ids: pgDerive.data.map(r => r.id) }
             if (pgDerive.collector) {
                 body.collector = Object.fromEntries(pgDerive.data.map(r => [r.id, {
                     scan_group: r.scan_group, unit: r.unit, target_table: r.target_table.trim(),
                 }]))
             }
+            const epoch = _taskEpoch
             pgDerive.executing = true; pgDerive.result = null
             try {
                 const resp = await fetch('/api/pg/execute/pg', {
                     method: 'POST', headers: _headers(), body: JSON.stringify(body),
                 })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
-                pgDerive.result = await resp.json()
+                const result = await resp.json()
+                if (epoch !== _taskEpoch) return
+                pgDerive.result = result
+                jobs.targets = result.collector_targets || {}
+                jobs.results = {}; jobs.selected = []
+                if (importStep.value === 5) await loadJobs()
                 await derivePg(true)
-            } catch (e) { pgDerive.result = { failed: true, message: e.message } }
-            finally { pgDerive.executing = false }
+            } catch (e) { if (epoch === _taskEpoch) pgDerive.result = { failed: true, message: e.message } }
+            finally { if (epoch === _taskEpoch) pgDerive.executing = false }
         }
 
         // Step 5: Scale
@@ -894,7 +912,7 @@ createApp({
         }
 
         // Step 6: Collector
-        const collectorState = reactive({ testing: false, reloading: false, status: null, message: '' })
+        const collectorState = reactive({ testing: false, status: null, message: '' })
 
         async function testCollector() {
             collectorState.testing = true; collectorState.status = null
@@ -907,65 +925,192 @@ createApp({
             } finally { collectorState.testing = false }
         }
 
-        async function reloadCollector() {
-            if (!confirm('確定要呼叫 Collector Reload？')) return
-            collectorState.reloading = true; collectorState.status = null
-            try {
-                const resp = await fetch('/api/collector/reload', { method: 'POST', headers: _headers() })
-                if (!resp.ok) { const e = await resp.json(); throw new Error(e.detail) }
-                const data = await resp.json()
-                collectorState.status = 'ok'
-                collectorState.message = `Collector 重載成功，共 ${data.total_tags || '?'} 筆 tag`
-            } catch (e) {
-                collectorState.status = 'error'; collectorState.message = '重載失敗: ' + e.message
-            } finally { collectorState.reloading = false }
+        const jobs = reactive({ list: [], targets: {}, routes: {}, results: {}, selected: [],
+            loading: false, error: '', running: null, legacy: false })
+        const jobForm = ref(null)
+        let jobsRequest = 0, previewRequest = 0, previewTimer
+        const routeKey = target => target.trim().toLowerCase()
+        const jobRoute = r => pgDerive.routes?.[routeKey(r.target_table)]
+        const pgUnrouted = computed(() => pgDerive.collector
+            ? pgDerive.data.filter(r => r.target_table.trim() && !jobRoute(r)?.job_id).length : 0)
+
+        async function lookupJobs(targets) {
+            const resp = await fetch('/api/collector/routes', {
+                method: 'POST', headers: _headers(), body: JSON.stringify({ targets }),
+            })
+            if (!resp.ok) throw new Error(await _respDetail(resp))
+            return resp.json()
         }
 
+        function refreshPreviewJobs() {
+            const seq = ++previewRequest
+            clearTimeout(previewTimer)
+            pgDerive.checking = true
+            previewTimer = setTimeout(async () => {
+                try {
+                    const names = [...new Set(pgDerive.data.map(r => r.target_table.trim()).filter(Boolean))]
+                    const data = await lookupJobs(names)
+                    if (seq === previewRequest) pgDerive.routes = data.routes
+                } catch (e) {
+                    if (seq === previewRequest) pgDerive.routes = {}
+                } finally { if (seq === previewRequest) pgDerive.checking = false }
+            }, 250)
+        }
+
+        const reloadPlan = computed(() => {
+            const counts = new Map(), warnings = []
+            for (const [name, n] of Object.entries(jobs.targets)) {
+                const route = jobs.routes[routeKey(name)]
+                if (route?.job_id) counts.set(route.job_id, (counts.get(route.job_id) || 0) + n)
+                else warnings.push(name + '（' + n + ' 筆）' + (route?.warning || '無法確認 Job'))
+            }
+            const rows = jobs.list.filter(j => j.enabled && j.role === 'primary')
+                .map(j => ({ ...j, count: counts.get(j.id) || 0 }))
+            if (jobs.legacy) rows.push({ id: 0, job_name: '單機 .env', endpoint_id: '—', count: 0 })
+            return { rows, warnings }
+        })
+
+        async function loadJobs() {
+            if (!canOperate.value || jobs.running !== null) return
+            const seq = ++jobsRequest
+            jobs.loading = true
+            jobs.error = ''
+            jobs.selected = []
+            try {
+                const data = await lookupJobs(Object.keys(jobs.targets))
+                if (seq !== jobsRequest) return
+                jobs.list = data.jobs
+                jobs.routes = data.routes
+                jobs.legacy = data.legacy_available
+                jobs.selected = reloadPlan.value.rows.filter(j => j.count && !jobs.results[j.id]?.success).map(j => j.id)
+            } catch (e) {
+                if (seq === jobsRequest) {
+                    jobs.error = '載入 Job 失敗：' + e.message
+                    jobs.list = []; jobs.routes = {}; jobs.legacy = false
+                }
+            } finally { if (seq === jobsRequest) jobs.loading = false }
+        }
+
+        function editJob(job = {}) {
+            jobForm.value = { id: job.id, job_name: job.job_name || '', endpoint_id: job.endpoint_id || '',
+                reload_url: job.reload_url || '', token: '', enabled: job.enabled ?? true,
+                description: job.description || '', role: job.role || 'primary', error: '', saving: false }
+        }
+
+        async function changeJob(form, remove = false) {
+            if (remove && !confirm('確定刪除 Job「' + form.job_name + '」？Collector 對照表不會被修改。')) return
+            const { id, error, saving, ...fields } = form
+            const epoch = _taskEpoch
+            if (!remove) form.saving = true
+            try {
+                const resp = await fetch('/api/collector/jobs' + (id ? '/' + id : ''), {
+                    method: remove ? 'DELETE' : id ? 'PUT' : 'POST', headers: _headers(),
+                    body: remove ? undefined : JSON.stringify(fields),
+                })
+                if (!resp.ok) throw new Error(await _respDetail(resp))
+                if (epoch !== _taskEpoch) return
+                jobForm.value = null
+                delete jobs.results[id]
+                if (pgDerive.collector && pgDerive.data.length) refreshPreviewJobs()
+                await loadJobs()
+            } catch (e) {
+                if (remove) alert('刪除失敗：' + e.message)
+                else form.error = e.message
+            } finally { if (!remove) form.saving = false }
+        }
+
+        async function reloadCollector(single = null) {
+            if (jobs.running !== null || jobs.loading || pgDerive.executing) return
+            const rows = reloadPlan.value.rows.filter(j => single ? j.id === single.id : jobs.selected.includes(j.id))
+            if (!rows.length || !confirm('確定 Reload 以下 Job？\n' + rows.map(j => j.job_name + '（' + j.endpoint_id + '）').join('\n'))) return
+            const epoch = _taskEpoch
+            try {
+                for (const j of rows) {
+                    if (epoch !== _taskEpoch) break
+                    jobs.running = j.id
+                    const start = Date.now()
+                    let result
+                    try {
+                        const resp = await fetch('/api/collector/reload', {
+                            method: 'POST', headers: _headers(),
+                            body: j.id ? JSON.stringify({ job_id: j.id, revision: j.revision }) : undefined,
+                        })
+                        const data = await resp.json()
+                        result = { ...data, success: resp.ok && data.success === true,
+                            message: data.message || data.detail || 'WebUI HTTP ' + resp.status }
+                    } catch (e) {
+                        result = { success: false, message: '無法取得結果，請先確認 Job 日誌', elapsed_ms: Date.now() - start }
+                    }
+                    if (epoch !== _taskEpoch) break
+                    jobs.results[j.id] = result
+                    if (result.success) jobs.selected = jobs.selected.filter(id => id !== j.id)
+                }
+            } finally { if (epoch === _taskEpoch) jobs.running = null }
+        }
         // ── Delete Tab ──
+        let deleteUploadSeq = 0
         const delState = reactive({
-            fileName: null, totalRows: 0, uploadId: null,
-            dryRun: true, executing: false, task: _newTask(), resultDry: true,
+            fileName: null, totalRows: 0, uploadId: null, page: 0,
+            executing: false, task: _newTask(), resultDry: true,
             delay: 1.1, batchSize: 50, batchPause: 5,
+        })
+        const deleteRows = computed(() => delState.task.summary?.details || [])
+        const canDelete = computed(() => {
+            const t = delState.task
+            return delState.resultDry && !delState.executing && t.done && !t.cancelled
+                && t.summary?.success > 0 && !t.summary.fail && !t.excluded?.blocked
+                && t.gateway === selectedGwId.value && t.version === routeDataVersion.value
         })
 
         function handleDeleteFile(e) {
             const file = e.target.files[0]
+            e.target.value = ''
             if (file) _uploadDeleteCSV(file)
         }
 
         function onDeleteDrop(e) {
             const file = e.dataTransfer.files[0]
-            if (file && file.name.toLowerCase().endsWith('.csv')) _uploadDeleteCSV(file)
-            else alert('請上傳 .csv 檔案')
+            if (file) _uploadDeleteCSV(file)
         }
 
         async function _uploadDeleteCSV(file) {
+            if (delState.executing) return
+            const seq = ++deleteUploadSeq
+            const epoch = _taskEpoch
+            Object.assign(delState, { uploadId: null, fileName: null, task: _newTask(), resultDry: true, page: 0 })
+            if (!file.name.toLowerCase().endsWith('.csv')) return alert('請上傳 .csv 檔案')
             const form = new FormData()
             form.append('file', file)
             try {
                 const resp = await fetch('/api/csv/upload', { method: 'POST', headers: _authHeader(), body: form })
-                if (!resp.ok) { const e = await resp.json(); throw new Error(e.detail) }
+                if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
+                if (seq !== deleteUploadSeq || epoch !== _taskEpoch) return
                 delState.uploadId = data.upload_id; delState.fileName = data.filename
                 delState.totalRows = data.total_rows
-                if (!delState.executing) delState.task = _newTask()
-            } catch (e) { alert('CSV 上傳失敗: ' + e.message) }
+            } catch (e) {
+                if (seq === deleteUploadSeq && epoch === _taskEpoch) alert('CSV 上傳失敗：' + e.message)
+            }
         }
 
-        async function executeDelete() {
-            if (!delState.uploadId || delState.executing) return
-            if (!delState.dryRun && !confirm(`確定要刪除？此操作無法復原！\nGateway：${_gwModeText()}`)) return
-            delState.resultDry = delState.dryRun      // 結果標題用送出當下的模式（之後勾選框改了也不影響）
-            // 自動模式不帶 gateway_id（依 CSV type 的第一段 channel 路由）；單台模式帶 gateway_id
+        async function executeDelete(dryRun) {
+            if (!delState.uploadId || delState.executing || (!dryRun && !canDelete.value)) return
             const body = {
-                upload_id: delState.uploadId,
-                dry_run: delState.dryRun,
-                delay: delState.delay,
-                batch_size: delState.batchSize,
-                batch_pause: delState.batchPause,
+                upload_id: delState.uploadId, dry_run: dryRun, sync_only: true,
+                delay: delState.delay, batch_size: delState.batchSize, batch_pause: delState.batchPause,
             }
             if (selectedGwId.value) body.gateway_id = selectedGwId.value
-            await _runGatewayTask(delState, '/api/kw/delete-batch', body, delState.dryRun ? '預演' : '刪除', null)
+            if (!dryRun) {
+                const count = delState.task.summary.success
+                if (!confirm(`確定同步刪除或續作 ${count} 筆？\nGateway：${_gwModeText()}\n將直接刪除 Collector 訂閱、Reload 對應 Job、刪除 Kepware Tag 與 PG 正式資料。此操作無法復原。`)) return
+                body.preview_task_id = delState.task.id
+            }
+            delState.resultDry = dryRun
+            delState.page = 0
+            const running = _runGatewayTask(delState, '/api/kw/delete-batch', body, dryRun ? '預演' : '同步刪除', null)
+            delState.task.gateway = selectedGwId.value
+            delState.task.version = routeDataVersion.value
+            await running
         }
 
         async function downloadDeleteTemplate() {
@@ -1349,11 +1494,11 @@ createApp({
         // ── Settings: Activity Logs ──
         const actLogs = ref([])
 
-        async function loadActivityLogs() {
+        async function loadActivityLogs(action = null) {
             try {
                 const resp = await fetch('/api/admin/logs/query', {
                     method: 'POST', headers: _headers(),
-                    body: JSON.stringify({ page: 1, page_size: 50 }),
+                    body: JSON.stringify({ page: 1, page_size: 50, action }),
                 })
                 if (resp.ok) {
                     const data = await resp.json()
@@ -1445,7 +1590,7 @@ createApp({
         }
 
         // 切到設定頁時重新載入對應表，「尚未對應」清單才會反映剛改過的參照表
-        watch(activeTab, (tab) => { if (tab === 'settings' && auth.token) loadRoutes() })
+        watch(activeTab, (tab) => { if (tab === 'settings' && auth.token) { loadRoutes(); loadJobs() } })
 
         if (auth.token) _initAfterLogin()
 
@@ -1463,8 +1608,9 @@ createApp({
             cancelTask, resumeTask,
             pgDerive, derivePg, executePg, pgUnmapped, pgInvalid, scanGroups, applyScanGroup,
             scaleDerive, deriveScale, executeScale,
-            collectorState, testCollector, reloadCollector,
-            delState, handleDeleteFile, onDeleteDrop, executeDelete, downloadDeleteTemplate,
+            collectorState, testCollector, reloadCollector, jobs, jobForm, loadJobs, editJob, changeJob,
+            reloadPlan, pgUnrouted, jobRoute, refreshPreviewJobs,
+            delState, deleteRows, canDelete, handleDeleteFile, onDeleteDrop, executeDelete, downloadDeleteTemplate,
             QUERY_FIELDS, QUERY_OPS, dbQuery, addCondition, removeCondition, searchTags, exportTags,
             ioMapping, executeIoMapping, downloadIoMapping,
             historyList, loadHistory,

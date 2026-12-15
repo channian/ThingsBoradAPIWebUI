@@ -274,7 +274,7 @@ curl http://localhost:9000/api/tasks/abc12345 -H "Authorization: Bearer $TOKEN"
 | blocked | 無法判斷所屬 Gateway 而未送出的列數 |
 | cancelled | 任務是否被取消 |
 | cancelled_remaining | 因取消而**尚未處理**的列數（排隊中就被取消的整批 + 執行中被取消時還沒做的列）。data_type 校正的**電路斷路器中止**也用這個欄位表示「未處理筆數」，但此時 `cancelled` 仍為 `false` |
-| details | **選填、給前端顯示的清單**。有兩種內容，**依任務類型而不同、不會混在一起**：① `kw_datatype_check`（檢查模式）：需校正的點位，**沒有 `kind` 欄位**，結構見第 7 節；② `kw_execute`（Step 3）與 `pg_execute_scale`（Step 5）：Kepware 回應 `data.not_applied` 非空的**警告**，`kind` 固定為 `"not_applied"`，見下方小節。各台 Gateway 的 details 依 Gateway 順序串接，每筆若沒有 `gateway` 欄位會補上該台名稱；沒有時為 `[]`。批次刪除與 data_type 校正（`apply=true`）一律是 `[]` |
+| details | **選填、給前端顯示的清單**。**依任務類型而不同、不會混在一起**：① `kw_datatype_check`（檢查模式）：需校正的點位，**沒有 `kind` 欄位**，結構見第 7 節；② `kw_execute`（Step 3）與 `pg_execute_scale`（Step 5）：Kepware 回應 `data.not_applied` 非空的**警告**，`kind` 固定為 `"not_applied"`，見下方小節。各台 Gateway 的 details 依 Gateway 順序串接，每筆若沒有 `gateway` 欄位會補上該台名稱；沒有時為 `[]`。批次刪除回傳 `kind=delete` 的預演或執行結果，見第 7 節。data_type 校正（`apply=true`）回傳 `[]` |
 
 > **相容性**：先前 `summary` 內的 `message`（例如「成功建立 58 筆 Tag」）已移除；請改讀 `success` / `fail` / `skip` / `errors`。
 > `summary` 只有任務**整個結束**時才存在。
@@ -341,7 +341,7 @@ Step 3（建點）與 Step 5（Scale）呼叫成功後若 `data.not_applied` 為
 
 **輪到時會重新檢查狀態**：排隊的任務輪到時，先重新查詢暫存列的狀態（Step 3 看 `tb_status`、Step 5 看 `scale_status`），
 **不是 `pending` 的列（已被排在前面的任務處理過）直接略過**、不呼叫 Kepware，計入 `skip`——所以兩個任務處理同一批列不會重複送出。
-批次刪除沒有暫存列，不做此檢查（重複刪除是冪等的，404 視為成功）。
+批次刪除改查兩庫的點位、Job、路由和續作進度。同步下架須先預演，見第 7 節。
 
 > ⚠️ **排隊中的任務使用「送出當下」的推導結果（快照），輪到時不會重新推導。**
 > 排隊期間若修改了 Step 3 手動覆寫（`POST /api/pg/staging/kw-override`），已在排隊的任務不會套用；
@@ -725,7 +725,7 @@ curl -X POST http://localhost:9000/api/pg/staging/import \
 #### POST /api/kw/derive
 
 從暫存表推導 Kepware 建點所需欄位（channel/device/tag_groups/address，預覽、不寫入）。
-OPC、OPC-UA、IGS 的感測器地址為 `ns=2;s=Channel.Device.Groups.I/O ADDRESS`。Groups 空白時省略該段，已含完整相同路徑時不重複加前綴。IFIX-OPC 暫沿用 IFIX 的原始 I/O 地址。已儲存的 Channel、Device、Groups 覆寫會套用到建點、Job 及 Scale。
+OPC、OPC-UA、IGS 的感測器地址取 CSV 的 I/O ADDRESS，只補一次 `ns=2;s=` 前綴，空值維持空白。IFIX-OPC 暫沿用 IFIX 的原始 I/O 地址。Channel、Device、Groups 分欄指定建點位置。覆寫位置會改變 Job 讀取路徑與 Scale 目標，感測器地址維持原值。
 會比對 Gateway 的結構快取（`kepware_structure`，需先呼叫
 `POST /api/kw/gateways/{id}/sync` 同步過）並回傳每筆的 `validation` 狀態：**帶 `gateway_id`** → 每一筆都對該台驗證；
 **沒帶（自動模式）** → 每一筆對「它自己 `route.gateway_id` 所屬那台」驗證，無法判斷所屬 Gateway 的列（`route.gateway_id` 為 `null`）**沒有** `validation` 欄位。  
@@ -759,7 +759,7 @@ OPC、OPC-UA、IGS 的感測器地址為 `ns=2;s=Channel.Device.Groups.I/O ADDRE
       "channel_name": "K8CHS",
       "device_name": "CHS",
       "tag_groups": "2F.CHS",
-      "address": "",
+      "address": "ns=2;s=PLC.A",
       "description": "K8_2F_CHS TAG001",
       "driver_type": "OPC",
       "profile_exists": true,
@@ -1051,6 +1051,8 @@ curl -X POST http://localhost:9000/api/tasks/$TASK_ID/cancel -H "Authorization: 
 
 啟用 Collector 時，預覽會批次讀取既有 Job。群組與單位依序採用 CSV、既有 Job，再套用下列規則。
 
+另回傳 `collector_routes`，格式同下方 `POST /api/collector/routes` 的 `routes`。表名對應與 Step 6 的 Job 對應分開判斷。
+
 - `scan_group` 預設 `high_freq`，也支援 `low_freq`。
 - `unit` 依 Tag Name 的底線分段查單位對照，較長關鍵字優先。查不到可留空。空白值不會清除既有 Job 的單位。
 - `target_source=mapping` 表示 `profile_name` 命中 `tb_device_profile.name` 且 `description` 有目標表。缺少對照時，若 Zone、Tag 首段與 System 齊全則提供 `suggestion`，否則為 `missing`。兩者都列入 `unmapped_count`，須確認或手動補表名。
@@ -1121,6 +1123,7 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 | new_tagnames | 本次「新插入」（非 `ON CONFLICT DO UPDATE` 更新既有列）的 tagname 清單 |
 | collector_inserted | 只在有設定 `COLLECTOR_DB_DATABASE` 時才出現：Collector DB `tags` 表成功寫入筆數 |
 | collector_errors | 同上，Collector 端逐筆錯誤 `[{"tagname","reason"}]` |
+| collector_targets | 依最終表名統計兩個資料庫均寫入成功的點位，例如 `{"Zone1_K3B_PMS":36}` |
 | message | Collector 部分失敗時會附註「該批 pg_status 維持 pending，修正後可重新執行」——失敗的那幾筆 `pg_status` 不會被標記為 `done`，可直接修正資料後重跑本端點 |
 
 > 若 Collector DB 寫入整批失敗（例如連線失敗，而非個別筆錯誤），會回 **HTTP 500** 並
@@ -1328,6 +1331,35 @@ curl http://localhost:9000/api/tasks/$TASK_ID -H "Authorization: Bearer $TOKEN"
 ```
 
 ---
+
+### 步驟 6　Collector Job 管理與 Reload
+
+由 admin 管理 Job。admin 與 operator 可查詢清單、解析路由及執行 Reload。
+
+| 方法和路徑 | 功能 |
+|---|---|
+| `GET /api/collector/jobs` | 清單含 id 和 revision，排除明文和密文 Token |
+| `POST /api/collector/jobs` | 新增，回傳 id 與 success |
+| `PUT /api/collector/jobs/{id}` | 更新完整設定，同網址時 token 留空可保留舊值。換網址必須重填 |
+| `DELETE /api/collector/jobs/{id}` | 只刪 WebUI 的設定 |
+| `POST /api/collector/routes` | 送出 `{"targets":["Zone1_K3B_PMS","zone8_k88_pms"]}`，回傳 jobs、routes 和 legacy_available |
+| `POST /api/collector/reload` | 送出 `{"job_id":1,"revision":1}`，一次重載一支 Job。revision 可省略，提供時檢查版本 |
+
+Job 設定範例
+
+```json
+{
+  "job_name": "Job-179", "endpoint_id": "kep179",
+  "reload_url": "https://collector.example.org/reload", "token": "<由管理員填入>",
+  "role": "primary", "enabled": true, "description": ""
+}
+```
+
+Job 名稱和完整網址各自唯一。每個 Endpoint 僅可有一支啟用的 primary。standby 僅供登記。新增 Token 要先設定 `KW_ENCRYPT_KEY`。Endpoint ID 由管理員依 Job 的環境設定輸入，區分大小寫。WebUI 只讀 Collector 的 `table_endpoint_map`，使用修剪後的小寫表名作為 routes 鍵，不修改 tags 的原始表名。每筆結果含 `endpoint_id`、`job_id`、`job_name`、`warning`。未對應、衝突或缺少啟用中的 Primary 時，job_id 為 null，不預選。
+
+已有 Job 時，省略 body、設定版本過期、停用或備援皆回 409。只有在 Job 表空白時，無 body 的舊呼叫才會使用 `COLLECTOR_RELOAD_URL` 和 `COLLECTOR_RELOAD_TOKEN`。前端只手動選取此模式。
+
+上游請求為 POST，僅帶 `X-Reload-Token` 作驗證，無 body，逾時 30 秒，不跟隨轉址。204、200 純文字 OK、200 JSON 有成功旗標或有效的 total_tags 視為成功，明確失敗優先。其他回應（含空白 200）與連線錯誤回 502，請先查看 Job 日誌再決定是否重試。回應欄位有 `success`、`message`、`http_status`（上游 HTTP 狀態，可為 null）、`content_type`、`elapsed_ms`、`total_tags`。不轉發原始回應或 Token。管理員可在操作日誌查詢 `collector_reload`。
 
 ### 完整流程 curl 腳本範例
 
@@ -1969,19 +2001,24 @@ curl http://localhost:9000/api/io-mapping/download/ab12cd34 \
 
 ### POST /api/kw/delete-batch （背景任務）
 
-透過 Kepware API 批次刪除 Tag（從 CSV 的 `name`/`type` 欄位推導 channel/device/tag_group 路徑）。
-**回傳 `task_id`，比照第 2 節「背景任務與輪詢」——不要只看 HTTP 200。**
-**同一台 Gateway 忙碌時不再回 409，而是排隊（回應 `queued: true`），見第 2 節「Gateway 判斷（三種模式）與排隊」。**  
-**需要 JWT（admin / operator）**
+`admin`、`operator` 使用。先從 `GET /api/templates/delete` 下載範例，再用 `POST /api/csv/upload` 取得 `upload_id`。每次預演和執行均回傳 `task_id`，請輪詢 `GET /api/tasks/{task_id}` 至 `done=true`，以 `summary` 判斷結果。
 
-**CSV 欄位**: `name`（tag 名稱）, `type`（DeviceProfile，格式如 `K8CHS-CHS-2F-CHS`）
+```csv
+name,type
+K66_B1F_WWWT_COD_TK302,K66P1WWWT.WWWT.B1F.WWWT
+```
 
-**Request Body**
+- 名稱欄可用 `name`、`TAGNAME`、`Tag Name`、`tag_name`，路徑欄可用 `type`、`DEVICE PROFILE`、`device_profile`、`DeviceProfile`。忽略表頭大小寫，每種用途只能有一欄。
+- 上例的 `type` 也接受 `K66P1WWWT-WWWT-B1F-WWWT` 或 `K66P1WWWT-WWWT-B1F.WWWT`。前兩段是 Channel 和 Device，其餘是群組，可省略群組。請勿附加 Tag 名稱、`ns=2;s=` 或感測器地址。
+- 若資料列缺值、Tag 重複、分隔不明、路徑與 Collector 不符、只有正式列卻缺少訂閱及續作資料，或找不到唯一的 Primary Job，整批停止並回報原因。
+
+**網頁預演請求**
 
 ```json
 {
   "upload_id": "a1b2c3d4",
   "gateway_id": null,
+  "sync_only": true,
   "dry_run": true,
   "delay": 1.1,
   "batch_size": 50,
@@ -1989,43 +2026,22 @@ curl http://localhost:9000/api/io-mapping/download/ab12cd34 \
 }
 ```
 
-| 欄位 | 型別 | 預設 | 說明 |
-|------|------|------|------|
-| upload_id | string | ✓ | 先呼叫 `POST /api/csv/upload` 取得 |
-| gateway_id | int? | null | 同執行建點/Scale：**省略＝自動**（依 `type` 的第一段 channel 路由；刪除沒有棟別/園區資訊，所以 channel 不在任何 Gateway 的結構快取時會被當成無法判斷）；指定＝只處理屬於這台的列；有 `kw_gw_url` 無 `gateway_id`＝手動憑證，不路由 |
-| dry_run | bool | true | 預演模式，不實際呼叫刪除 API、**不連 Kepware、不排隊、不受批次點數上限限制**（仍會回報路由結果） |
-| delay / batch_size / batch_pause | | 1.1 / 50 / 5.0 | 同執行建點/Scale |
+1. 預演讀取兩庫，不登入 Kepware、不發 Reload、不排隊、不受批次上限限制。省略 `gateway_id` 依 Channel 路由，指定時只處理屬於該台的列。同步下架只接受已登錄的 Gateway。
+2. 檢視 `summary.details` 中的 `gateway`、`tag_name`、`channel_name`、`device_name`、`tag_groups`、`target_table`、`job_name` 和各階段狀態。預演無失敗、未取消且有可執行資料時，經人員確認後將 `dry_run` 改為 `false`，並帶入 `preview_task_id`（該次預演的任務 ID）。請使用相同帳號、檔案、篩選及模式。預演只能使用一次，重啟後或資料變更時需重做。
+3. `sync_only=true` 時兩庫皆無資料且沒有續作紀錄的列會略過。舊 API 預設 `false`，只有整批所選點位都未寫入兩庫，且使用舊版 `name,type` 連字號格式，才能省略預演直接刪除 Kepware。混合批次仍略過兩庫都查無的列。
+4. 所有相關 Gateway 輪到並登入後，再核對路由及資料版本。依序刪除 Collector DB 訂閱、每個 Job 呼叫一次 Reload、刪除 Kepware Tag、刪除主庫正式列。Kepware 回 404 視為已不存在。保留歷史採集值及暫存列。
+5. `summary.details[]` 的 `collector`、`reload`、`kepware`、`formal` 顯示各步進度，`error` 列出原因，`resume` 表示續作。跨系統無單一交易，已提交的刪除不會自動復原。若失敗或取消，請用原檔重新預演，按 `tag_delete_pending` 進度續作。Reload 失敗會保留該 Job 的 Kepware 和正式列，其他成功的 Job 可繼續。
 
-**Response 200（立即回傳，非最終結果）**：欄位同第 2 節「三個執行端點的共通回應」。
+**錯誤回應**
 
-```json
-{
-  "task_id": "a3f7b2c1", "queued": false,
-  "queue": [{ "gateway_id": 1, "gateway_name": "K8 廠區 GW", "ahead": 0 }],
-  "blocked": 0, "message": "任務已開始執行（Gateway 「K8 廠區 GW」，共 200 筆）"
-}
-```
-
-CSV 裡沒有任何同時有 `name` 與 `type` 的列時，任務會立刻以 `total: 0` 結束（與舊行為相同）。
-
-**錯誤回應**：找不到 `upload_id` → 404；無法判斷所屬 Gateway／沒有屬於所指定 Gateway 的列 → 400；
-`dry_run=false` 且筆數超過 `KIS_LIMIT_DELETE`（預設 2000）→ 422；該 Gateway 佇列已滿 → 429。
-
-**執行行為（`_kw_delete_worker`）**：Kepware 回 404（tag 不存在）視為成功；登入失敗＝這台全數記為失敗（`fail = total`；
-舊版此情況 `fail = 0`，已修正）；可取消，取消時 `cancelled_remaining` 為尚未處理的筆數。
-
-**輪詢 `GET /api/tasks/{task_id}` 取得的 `summary`**
-
-```json
-{
-  "total": 200, "success": 195, "fail": 5, "skip": 0,
-  "errors": [{ "name": "TAG001", "reason": "HTTP 404", "gateway": "K8 廠區 GW" }],
-  "cancelled": false, "cancelled_remaining": 0, "blocked": 0,
-  "gateways": [
-    { "gateway_id": 1, "name": "K8 廠區 GW", "state": "done", "total": 200, "success": 195, "fail": 5, "skip": 0 }
-  ]
-}
-```
+| HTTP | 原因 |
+|---|---|
+| 400 | CSV、路徑、資料庫比對或路由無法確認 |
+| 404 | 找不到上傳檔案或指定的 Gateway |
+| 409 | 缺少有效預演、路由有阻擋或資料已變更 |
+| 422 | 參數錯誤或超過 `KIS_LIMIT_DELETE`（預設 2000） |
+| 429 | Gateway 佇列已滿 |
+| 503 | 無法連線或核對兩庫 |
 
 ---
 

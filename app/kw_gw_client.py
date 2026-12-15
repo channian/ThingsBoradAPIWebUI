@@ -290,6 +290,8 @@ class KepwareGatewayClient:
             timeout=15, verify=self.verify, proxies=self.proxies,
         )
         resp.raise_for_status()
+        if resp.status_code == 204:
+            return {"success": True}
         return resp.json()
 
     def set_tag_data_type(self, channel_name: str, device_name: str,

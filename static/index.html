@@ -348,7 +348,7 @@
                                         <th>Device <span style="font-size:10px;opacity:.6">✎</span></th>
                                         <th>Groups <span style="font-size:10px;opacity:.6">✎</span></th>
                                         <th>Data Type <span style="font-size:10px;opacity:.6">✎</span></th>
-                                        <th>Address</th><th>Description</th>
+                                        <th>感測器地址（I/O ADDRESS）</th><th>Description</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -387,7 +387,7 @@
                                                 <span v-if="kwTypeUnverified(r.data_type)" class="dt-warn" :title="KW_DATA_TYPE_UNVERIFIED_TIP" role="img" aria-label="資料型態未驗證">⚠</span>
                                             </div>
                                         </td>
-                                        <td class="td-mono" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ r.address }}</td>
+                                        <td class="td-mono" style="min-width:225px;white-space:normal;overflow-wrap:anywhere" :title="r.address">{{ r.address }}</td>
                                         <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis">{{ r.description }}</td>
                                     </tr>
                                 </tbody>
@@ -407,11 +407,15 @@
                             <button class="btn btn-outline" @click="derivePg()" :disabled="pgDerive.loading || pgDerive.executing">
                                 {{ pgDerive.loading ? '推導中…' : '推導 PG 欄位' }}
                             </button>
-                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || pgDerive.loading || !pgDerive.data.length || pgInvalid">
+                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || pgDerive.loading || !pgDerive.data.length || pgInvalid || pgDerive.checking || jobs.running !== null">
                                 {{ pgDerive.executing ? '寫入中…' : '執行寫入' }}
                             </button>
                         </div>
                         <template v-if="pgDerive.data.length && pgDerive.collector">
+                            <div v-if="pgDerive.checking" class="banner" role="status">正在核對 Endpoint 與 Job…</div>
+                            <div v-else-if="pgUnrouted" class="banner warn" role="alert">
+                                {{ pgUnrouted }} 筆無法對應到啟用中的 Primary Job。仍可寫入，但 Step 6 不會為這些點位預選 Job。請核對 table_endpoint_map 和「設定 → Collector Job 管理」。
+                            </div>
                             <div v-if="pgUnmapped" class="banner warn" role="alert">
                                 {{ pgUnmapped }} 筆找不到目標表對照。請核對 Zone 建議值或補填表名，也可到「設定 → 目標表對照」補上後重新推導。
                             </div>
@@ -429,19 +433,23 @@
                         <div v-if="pgDerive.data.length" class="tbl-wrap">
                             <table>
                                 <thead><tr><th>Tag Name</th>
-                                    <template v-if="pgDerive.collector"><th>目標表</th><th>訂閱群組</th><th>單位</th><th>Job 地址</th></template>
+                                    <template v-if="pgDerive.collector"><th>目標表</th><th>Endpoint</th><th>Collector Job</th><th>訂閱群組</th><th>單位</th><th>Job 地址</th></template>
                                     <th>node_name</th><th>driver</th><th>zone</th><th>bu</th><th>site</th><th>floor</th><th>system</th><th>owner</th></tr></thead>
                                 <tbody>
                                     <tr v-for="r in pgDerive.data" :key="r.id">
                                         <td class="td-mono">{{ r.tagname }}</td>
                                         <template v-if="pgDerive.collector">
                                             <td class="ed-cell" style="min-width:215px">
-                                                <input class="input" aria-label="目標表" v-model="r.target_table" maxlength="255" :disabled="pgDerive.executing" placeholder="請填入目標表">
+                                                <input class="input" aria-label="目標表" v-model="r.target_table" @input="refreshPreviewJobs" maxlength="255" :disabled="pgDerive.executing" placeholder="請填入目標表">
                                                 <div style="margin-top:4px">
                                                     <span class="pill" :class="!r.target_table.trim() ? 'pill-err' : r.target_source === 'mapping' && r.target_table === r.initialTarget ? 'pill-ok' : 'pill-warn'">
                                                         {{ !r.target_table.trim() ? '缺少表名' : r.target_table !== r.initialTarget ? '手動填入' : r.target_source === 'mapping' ? '已對照' : '未對照，請確認' }}
                                                     </span> {{ r.profile_name }}
                                                 </div>
+                                            </td>
+                                            <td class="td-mono">{{ jobRoute(r)?.endpoint_id || '—' }}</td>
+                                            <td><span v-if="jobRoute(r)?.job_id">{{ jobRoute(r).job_name }}</span>
+                                                <span v-else class="pill pill-warn">{{ jobRoute(r)?.warning || '待核對' }}</span>
                                             </td>
                                             <td class="ed-cell" style="min-width:140px">
                                                 <select class="select" aria-label="訂閱群組" v-model="r.scan_group" :disabled="pgDerive.executing">
@@ -609,10 +617,45 @@
                             <button class="btn btn-outline" @click="testCollector" :disabled="collectorState.testing">
                                 {{ collectorState.testing ? '測試中…' : '測試 Collector DB' }}
                             </button>
-                            <button class="btn btn-primary" @click="reloadCollector" :disabled="collectorState.reloading">
-                                {{ collectorState.reloading ? 'Reload 中…' : 'Reload Collector' }}
+                            <button class="btn btn-outline" @click="loadJobs" :disabled="jobs.loading || jobs.running !== null">更新清單</button>
+                            <button class="btn btn-primary" @click="reloadCollector()" :disabled="jobs.running !== null || jobs.loading || !jobs.selected.length || pgDerive.executing">
+                                {{ jobs.running !== null ? 'Reload 中…' : 'Reload 已選取 (' + jobs.selected.length + ')' }}
                             </button>
                         </div>
+                        <div class="gw-hint">依本頁最近一次 Step 4 成功寫入的點位預選 Primary Job。重新整理網頁後可手動選取。每支 Job 只呼叫一次。</div>
+                        <div v-if="jobs.error" class="banner err" role="alert">{{ jobs.error }}</div>
+                        <div v-else-if="jobs.loading" class="banner" role="status">載入 Job 清單中…</div>
+                        <template v-else>
+                            <div v-if="reloadPlan.warnings.length" class="banner warn" role="alert">
+                                <div>下列表名未納入預選
+                                    <div v-for="msg in reloadPlan.warnings" :key="msg">{{ msg }}</div>
+                                </div>
+                            </div>
+                            <div v-if="jobs.legacy" class="banner warn">目前只有舊版單機設定。請先核對 .env 的 Reload 網址或到設定頁新增 Job。</div>
+                            <div v-if="!reloadPlan.rows.length" class="banner warn">沒有啟用中的 Primary，請由管理員至設定頁新增或啟用 Collector Job。</div>
+                            <div v-else class="tbl-wrap">
+                                <table>
+                                    <thead><tr><th>選取</th><th>Endpoint</th><th>Job</th><th>本次點位</th><th>結果</th><th>操作</th></tr></thead>
+                                    <tbody><tr v-for="j in reloadPlan.rows" :key="j.id">
+                                        <td><input type="checkbox" :aria-label="'選取 ' + j.job_name" v-model="jobs.selected" :value="j.id" :disabled="jobs.running !== null"></td>
+                                        <td class="td-mono">{{ j.endpoint_id }}</td><td>{{ j.job_name }}</td><td>{{ j.count }}</td>
+                                        <td>
+                                            <span v-if="jobs.running === j.id" class="pill pill-info">重載中…</span>
+                                            <template v-else-if="jobs.results[j.id]">
+                                                <span class="pill" :class="jobs.results[j.id].success ? 'pill-ok' : 'pill-err'">{{ jobs.results[j.id].message }}</span>
+                                                <div>
+                                                    <span v-if="jobs.results[j.id].http_status">HTTP {{ jobs.results[j.id].http_status }} · </span>
+                                                    <span v-if="jobs.results[j.id].elapsed_ms != null">{{ jobs.results[j.id].elapsed_ms }} ms</span>
+                                                    <span v-if="jobs.results[j.id].total_tags != null"> · 共 {{ jobs.results[j.id].total_tags }} 點</span>
+                                                </div>
+                                            </template>
+                                            <span v-else>{{ j.count ? '待執行' : '可手動執行' }}</span>
+                                        </td>
+                                        <td><button class="btn btn-outline btn-sm" @click="reloadCollector(j)" :disabled="jobs.running !== null || pgDerive.executing">{{ jobs.results[j.id]?.success === false ? '重試' : 'Reload' }}</button></td>
+                                    </tr></tbody>
+                                </table>
+                            </div>
+                        </template>
                         <div v-if="collectorState.status" style="padding:10px;border-radius:8px;margin-top:8px" :style="{ background: collectorState.status === 'ok' ? 'var(--ok-soft)' : 'var(--err-soft)' }">
                             {{ collectorState.message }}
                         </div>
@@ -628,12 +671,12 @@
                         Kepware 批次刪除
                     </div></div>
                     <div class="banner" style="background:var(--err-soft);border-color:var(--err);color:var(--err);margin-bottom:16px">
-                        ⚠️ 刪除操作無法復原，請確認後再執行。
+                        刪除 Collector 訂閱 → Reload 對應 Job → 刪除 Kepware Tag → 刪除 PG 正式資料。保留歷史採集值與暫存列。刪除無法復原。
                     </div>
                     <div class="gw-picker" style="margin-bottom:8px">
                         <label>Gateway</label>
-                        <select class="select" v-model="selectedGwId">
-                            <option :value="null">自動（依 channel 與對應表判斷）</option>
+                        <select class="select" v-model="selectedGwId" :disabled="delState.executing">
+                            <option :value="null">自動（依 Channel 判斷）</option>
                             <option v-for="g in gwList" :key="g.id" :value="g.id">{{ g.name }}</option>
                         </select>
                         <button class="btn btn-outline btn-sm" @click="openQueuePanel" title="查看各 Gateway 目前的作業佇列">
@@ -650,12 +693,12 @@
                             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:13px;height:13px"><path d="M8 2v8m0 0L5 7m3 3l3-3M3 13h10"/></svg>
                             下載 CSV 範例
                         </button>
-                        <span style="font-size:12px;color:var(--ink-3)">CSV 需含 name, type 欄位</span>
+                        <span style="font-size:12px;color:var(--ink-3)">name 填 Tag 名稱，type 填 Channel.Device.Group（可多層）或 Channel-Device-Group，不含 Tag 名稱。</span>
                     </div>
                     <div class="upload-zone" @dragover.prevent @drop.prevent="onDeleteDrop" @click="$refs.deleteFileInput.click()" style="margin-bottom:16px">
-                        <input ref="deleteFileInput" type="file" accept=".csv" @change="handleDeleteFile" style="display:none">
+                        <input ref="deleteFileInput" :disabled="delState.executing" type="file" accept=".csv" @change="handleDeleteFile" style="display:none">
                         <div v-if="!delState.fileName" style="text-align:center">
-                            <div>上傳刪除用 CSV（需含 name, type 欄位）</div>
+                            <div>上傳刪除用 CSV（name,type 或 TAGNAME,DEVICE PROFILE）</div>
                         </div>
                         <div v-else>
                             <span style="font-weight:600">{{ delState.fileName }}</span> · {{ delState.totalRows }} 筆
@@ -678,13 +721,14 @@
                                 <input type="number" class="input" v-model.number="delState.batchPause" min="0" max="60" step="0.5" style="width:70px;font-size:12px;padding:4px 8px">
                             </label>
                         </div>
-                        <div style="display:flex;gap:8px;margin-bottom:16px;align-items:center">
-                            <label style="display:flex;align-items:center;gap:6px;font-size:13px">
-                                <input type="checkbox" v-model="delState.dryRun"> 預演模式（不實際刪除）
-                            </label>
-                            <button class="btn btn-danger" @click="executeDelete" :disabled="delState.executing">
-                                {{ delState.executing ? (delState.task.status === 'queued' ? '排隊中…' : (delState.resultDry ? '預演中…' : '刪除中…')) : (delState.dryRun ? '預演刪除' : '確認刪除') }}
+                        <div style="display:flex;gap:8px;margin-bottom:16px;align-items:center;flex-wrap:wrap">
+                            <button class="btn btn-outline" @click="executeDelete(true)" :disabled="delState.executing">
+                                {{ delState.executing && delState.resultDry ? '預演中…' : '預演刪除' }}
                             </button>
+                            <button class="btn btn-danger" @click="executeDelete(false)" :disabled="!canDelete">
+                                {{ delState.executing && !delState.resultDry ? '刪除中…' : '確認同步刪除' }}
+                            </button>
+                            <span class="task-note">預演只核對資料庫與路由，不連線 Kepware 或呼叫 Reload。更換 Gateway 後請重新預演。</span>
                         </div>
                     </div>
                     <!-- 送出 / 排隊 / 進度 / 取消 / 結果 -->
@@ -692,6 +736,32 @@
                         @cancel="cancelTask(delState)" @queue="openQueuePanel"
                         @resume="resumeTask(delState, null)"
                         @history="activeTab = 'history'; loadHistory()"></task-panel>
+                    <div v-if="delState.task.summary?.cancelled || delState.task.summary?.fail" class="banner warn">
+                        已提交的刪除無法自動還原。請排除問題後用原檔重新預演，系統會接續未完成的步驟。
+                    </div>
+                    <div v-if="deleteRows.length">
+                        <div v-if="delState.task.summary.skip" class="banner warn">兩庫都查無資料的點位已略過，不會再次刪除 Kepware Tag。</div>
+                        <div class="tbl-wrap" style="margin-top:12px;overflow-x:auto">
+                            <table>
+                                <thead><tr><th>Tag Name</th><th>Gateway</th><th>Channel</th><th>Device</th><th>Group</th>
+                                    <th>目標表</th><th>Job / Endpoint</th><th>Collector 訂閱</th><th>Reload</th><th>Kepware</th><th>PG 正式表</th></tr></thead>
+                                <tbody>
+                                    <tr v-for="r in deleteRows.slice(delState.page*50, delState.page*50+50)" :key="r.tag_name">
+                                        <td class="td-mono"><span v-if="r.resume" class="pill pill-warn">續作</span> {{ r.tag_name }}
+                                            <div v-if="r.error" style="color:var(--err)">{{ r.error }}</div></td>
+                                        <td>{{ r.gateway }}</td><td>{{ r.channel_name }}</td><td>{{ r.device_name }}</td><td>{{ r.tag_groups || '根目錄' }}</td>
+                                        <td>{{ r.target_table || '—' }}</td><td>{{ r.job_name || '—' }}</td><td>{{ r.collector }}</td>
+                                        <td>{{ r.reload }}</td><td>{{ r.kepware }}</td><td>{{ r.formal }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div v-if="deleteRows.length > 50" class="filter-bar">
+                            <button class="btn btn-outline btn-sm" :disabled="!delState.page" @click="delState.page--">上一頁</button>
+                            第 {{ delState.page + 1 }} / {{ Math.ceil(deleteRows.length / 50) }} 頁
+                            <button class="btn btn-outline btn-sm" :disabled="(delState.page+1)*50 >= deleteRows.length" @click="delState.page++">下一頁</button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -992,6 +1062,31 @@
                     </div>
                 </div>
 
+                <div v-if="canOperate" class="kis-card">
+                    <div class="kis-card-head">
+                        <div class="kis-card-title">Collector Job 管理</div>
+                        <button v-if="auth.role === 'admin'" class="btn btn-outline btn-sm" @click="editJob()">新增 Job</button>
+                    </div>
+                    <div class="gw-hint">Endpoint ID 請依各支 Collector Job 的 .env 填寫。每個 Endpoint 只能啟用一支 Primary，Standby 不會收到 Reload。</div>
+                    <div v-if="jobs.error" class="banner err">{{ jobs.error }}</div>
+                    <div v-else-if="!jobs.list.length" class="gw-hint">{{ jobs.loading ? '載入中…' : '尚未設定 Collector Job' }}</div>
+                    <div v-else class="tbl-wrap">
+                        <table>
+                            <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th v-if="auth.role === 'admin'">操作</th></tr></thead>
+                            <tbody><tr v-for="j in jobs.list" :key="j.id">
+                                <td>{{ j.job_name }}</td><td class="td-mono">{{ j.endpoint_id }}</td>
+                                <td class="td-mono">{{ j.reload_url }}</td><td>{{ j.role === 'primary' ? 'Primary' : 'Standby' }}</td>
+                                <td><span class="pill" :class="j.enabled ? 'pill-ok' : 'pill-muted'">{{ j.enabled ? '啟用' : '停用' }}</span></td>
+                                <td>{{ j.description }}</td>
+                                <td v-if="auth.role === 'admin'">
+                                    <button class="btn btn-outline btn-sm" @click="editJob(j)">編輯</button>
+                                    <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="changeJob(j,true)">刪除</button>
+                                </td>
+                            </tr></tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <!-- Gateway 對應表（棟別/園區 → Gateway） -->
                 <div class="kis-card">
                     <div class="kis-card-head">
@@ -1137,7 +1232,10 @@
                         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5L10.5 10"/></svg>
                         操作日誌
                     </div>
-                    <button class="btn btn-outline btn-sm" @click="loadActivityLogs">載入</button>
+                    <div style="display:flex;gap:8px">
+                        <button class="btn btn-outline btn-sm" @click="loadActivityLogs('collector_reload')">只看 Reload</button>
+                        <button class="btn btn-outline btn-sm" @click="loadActivityLogs()">載入全部</button>
+                    </div>
                     </div>
                     <div v-if="actLogs.length" class="tbl-wrap">
                         <table>
@@ -1147,7 +1245,7 @@
                                     <td style="font-size:12px;font-family:var(--font-mono)">{{ formatTime(l.created_at) }}</td>
                                     <td>{{ l.username }}</td>
                                     <td><span class="pill pill-muted">{{ l.action }}</span></td>
-                                    <td style="font-size:12px;max-width:300px;overflow:hidden;text-overflow:ellipsis">{{ l.detail || '—' }}</td>
+                                    <td style="font-size:12px;max-width:480px;white-space:normal;overflow-wrap:anywhere">{{ l.detail || '—' }}</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -1200,6 +1298,25 @@
                 <button class="btn btn-outline" @click="closeQueuePanel">關閉</button>
             </div>
         </div>
+    </div>
+
+    <div v-if="jobForm && auth.role === 'admin'" class="modal-overlay">
+        <form class="modal-box" role="dialog" aria-modal="true" aria-labelledby="job-title" style="max-height:90vh;overflow:auto" @submit.prevent="changeJob(jobForm)">
+            <h3 id="job-title">{{ jobForm.id ? '編輯 Collector Job' : '新增 Collector Job' }}</h3>
+            <div style="display:grid;gap:12px;margin:16px 0">
+                <label class="lf-row">Job 名稱<input class="input" v-model.trim="jobForm.job_name" required maxlength="120"></label>
+                <label class="lf-row">Endpoint ID<input class="input" v-model.trim="jobForm.endpoint_id" required maxlength="120" placeholder="例 kep179"></label>
+                <label class="lf-row">Reload URL<input class="input" type="url" v-model.trim="jobForm.reload_url" required placeholder="http://主機:8777/reload"></label>
+                <label class="lf-row">Reload Token<input class="input" type="password" autocomplete="new-password" v-model="jobForm.token" :required="!jobForm.id" :placeholder="jobForm.id ? '留空保留原值，換網址需重填' : 'X-Reload-Token'"></label>
+                <label class="lf-row">角色<select class="select" v-model="jobForm.role"><option value="primary">Primary</option><option value="standby">Standby</option></select></label>
+                <label class="lf-row">備註<input class="input" v-model="jobForm.description" maxlength="1000"></label>
+                <label><input type="checkbox" v-model="jobForm.enabled"> 啟用</label>
+            </div>
+            <div v-if="jobForm.error" class="banner err" role="alert">{{ jobForm.error }}</div>
+            <div class="actions"><button type="button" class="btn btn-outline" @click="jobForm = null" :disabled="jobForm.saving">取消</button>
+                <button type="submit" class="btn btn-primary" :disabled="jobForm.saving">儲存 Job</button>
+            </div>
+        </form>
     </div>
 
     <!-- Gateway Form -->

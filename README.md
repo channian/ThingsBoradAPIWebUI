@@ -1,8 +1,12 @@
 # Kepware 點位管理系統
 
-基於 ThingsBoard REST API 的 Kepware 裝置點位批次管理 Web 介面。
+現行 WebUI 透過 Kepware Gateway 管理點位，並與 PostgreSQL 和 Collector Job 整合。請以[操作流程](docs/FLOW_kepware_import.md)、[API 規格](API_SCHEMA.md)和[交接文件](docs/HANDOFF.md)為準。下方涉及 ThingsBoard 的內容為舊版記錄。
 
-提供 CSV 批次新增/刪除裝置、即時進度追蹤、操作歷史紀錄、裝置查詢匯出等功能，取代手動透過 ThingsBoard 網頁逐筆操作的流程。
+## 批次同步刪除
+
+在「刪除」上傳[雙欄 CSV](#刪除用-csv)，先按「預演刪除」，核對 Gateway、Channel、Device、群組、Tag 名稱、目標表和 Job。預演不連線現場設備。
+
+確認後會直接刪除 Collector 訂閱，按 Job 合併 Reload，再刪除 Kepware Tag 和 PG 正式列。保留歷史採集值與暫存列。已提交的刪除無法復原，若中斷請使用原檔重新預演並確認續作。
 
 ## 功能特色
 
@@ -10,11 +14,6 @@
 - 上傳 CSV 檔案，預覽資料後批次建立裝置到 ThingsBoard
 - 支援 DRY RUN 預演模式，確認無誤再正式執行
 - CSV 欄位：`name`、`type`、`label`、`description`
-
-### 批次刪除裝置
-- 上傳包含裝置名稱的 CSV，批次查詢並刪除
-- LIVE 模式執行前強制二次確認，防止誤刪
-- CSV 欄位：`name`
 
 ### 裝置查詢
 - 關鍵字搜尋（名稱 / Type / Label）
@@ -160,7 +159,9 @@ WEB_PORT=9000
 
 > 連線資訊也可以直接在網頁介面上填寫，會自動記憶。
 
-## API 端點
+## API 端點（舊版對照）
+
+現行批次刪除使用 `POST /api/kw/delete-batch`，請見 [API 規格第 7 節](API_SCHEMA.md)。
 
 | 方法 | 路徑 | 說明 |
 |------|------|------|
@@ -188,10 +189,12 @@ Channel1.Device1.Tag2,Kepware,濕度感測器,一樓濕度
 
 ### 刪除用 CSV
 
+表頭亦支援 `TAGNAME,DEVICE PROFILE`。第二欄不含 Tag 名稱或感測器位址。
+
 ```csv
-name
-Channel1.Device1.Tag1
-Channel1.Device1.Tag2
+name,type
+EXAMPLE_T1,EXAMPLE_NODE.PMS.B1F.PMS
+EXAMPLE_T2,EXAMPLE_NODE-PMS-3F-PMS
 ```
 
 > 支援 UTF-8（含 BOM）、Big5、GB2312 編碼。可從網頁下載 CSV 範本。

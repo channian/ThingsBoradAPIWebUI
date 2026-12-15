@@ -55,7 +55,7 @@ def test_step3_create_tag_payload_and_group_dedup(api_client, admin_headers, mon
     """驗證：
 
     6. 每筆 create_tag 都帶 data_type（未覆寫用預設 8，覆寫的用覆寫值）；
-       OPC_UA 的 address 包含 Channel、Device、群組及原始感測器地址。
+       OPC_UA 的 address 僅加入 ns=2;s= 前綴，建點路徑另傳。
     7. ensure_tag_groups 對不重複的 (channel, device, group) 只各呼叫一次
        ——三筆 tag 共用 (CH1, DEV1, 2F.CHS)，只應該呼叫一次；
        另一筆用不同 group (CH1, DEV1, 3F.CHS)，該組合也只呼叫一次。
@@ -82,7 +82,7 @@ def test_step3_create_tag_payload_and_group_dedup(api_client, admin_headers, mon
     assert calls["T3"]["data_type"] == 8
     assert calls["T4"]["data_type"] == 1, "T4 有 kw_data_type 覆寫，應該帶覆寫值 1"
 
-    assert calls["T1"]["address"] == "ns=2;s=CH1.DEV1.2F.CHS.PLC1.T1"
+    assert calls["T1"]["address"] == "ns=2;s=PLC1.T1"
     assert calls["T1"]["tag_group"] == "2F.CHS"
     assert calls["T3"]["tag_group"] == "3F.CHS"
 

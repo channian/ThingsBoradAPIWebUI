@@ -31,13 +31,17 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from app.task_manager import TaskManager, _smart_get
+from app import tag_delete
+from app.tag_delete import DeleteError
 from app.config_manager import ConfigManager
 from app.pg_client import PGClient
+from app.collector_jobs import JobSettings, ReloadRequest, RouteRequest, resolve_targets, send_reload
+from psycopg2.errors import UniqueViolation
 from app.kw_gw_client import KepwareGatewayClient, not_applied_keys, not_applied_message
 from app.gateway_router import (
     resolve_gateway, find_unmapped, localize_reason, group_by_gateway, is_routable,
@@ -611,7 +615,9 @@ class ExecuteScaleRequest(BaseModel):
 
 
 class KwBatchDeleteRequest(BaseModel):
-    upload_id: str
+    upload_id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
+    preview_task_id: Optional[str] = None
+    sync_only: bool = False
     gateway_id: Optional[int] = None
     kw_gw_url: Optional[str] = None
     kw_gw_username: Optional[str] = None
@@ -621,7 +627,7 @@ class KwBatchDeleteRequest(BaseModel):
     # 建點/Scale/刪除都打 /api/config/tags 共用同一額度；1.1 秒 ≈ 每分鐘 48 筆，留有安全餘裕。
     # 若 Gateway 端調高限速，可透過 UI 限速設定或請求參數調低此值加速。
     delay: float = 1.1
-    batch_size: int = 50
+    batch_size: int = Field(default=50, ge=1)
     batch_pause: float = 5.0
 
 
@@ -878,6 +884,13 @@ async def upload_csv(file: UploadFile = File(...),
     # 清理標頭中的 BOM 與空白
     headers = [h.strip() for h in headers if h and h.strip()]
 
+    # DictReader 會覆蓋同名欄位，刪除所需的表頭須在寫入暫存檔前檢查。
+    if any(h.lower() in tag_delete.NAME_KEYS | tag_delete.PROFILE_KEYS and n > 1
+           for h, n in Counter(headers).items()):
+        raise HTTPException(400, "CSV 的點位名稱或 Device Profile 表頭重複，請先核對")
+    if any(row.get(None) for row in rows) and any(h.lower() in tag_delete.PROFILE_KEYS for h in headers):
+        raise HTTPException(400, "CSV 資料欄位超出表頭，請檢查逗號與引號")
+
     # 清理每一行的 key
     cleaned_rows = []
     for row in rows:
@@ -1097,8 +1110,8 @@ async def download_template(template_type: str, user: dict = Depends(get_current
         filename = "template_create.csv"
     elif template_type == "delete":
         writer.writerow(["name", "type"])
-        writer.writerow(["Device-001", "MyDeviceProfile"])
-        writer.writerow(["Device-002", "MyDeviceProfile"])
+        writer.writerow(["EXAMPLE_T1", "EXAMPLE_NODE.PMS.B1F.PMS"])
+        writer.writerow(["EXAMPLE_T2", "EXAMPLE_NODE-PMS-3F-PMS"])
         filename = "template_delete.csv"
     else:
         raise HTTPException(status_code=404, detail="Unknown template type")
@@ -1627,6 +1640,8 @@ def _kw_execute_worker(view, part) -> dict:
     total = len(items)
 
     # 輪到時重新檢查：排在前面的任務可能已經處理過同一批列（狀態已不是 pending）
+    if tag_delete.pending_names(pg_client, [it["tag_name"] for it in items]):
+        raise DeleteError("清單有尚未完成下架的點位，請先完成刪除再建點")
     statuses = pg_client.get_staging_statuses([it["id"] for it in items], "tb_status")
     todo = []
     for it in items:
@@ -1873,138 +1888,213 @@ def _scale_worker(view, part) -> dict:
     return summary
 
 
-def _kw_delete_worker(view, part) -> dict:
-    """批次刪除：逐筆刪 Tag（404 視為成功）。dry_run 只模擬、不連 Kepware。
-    刪除沒有暫存列，所以不做「輪到時重新檢查」（重複刪除本身是冪等的：404 算成功）。"""
-    params = view.params
-    dry_run = params.get("dry_run", True)
-    delay, batch_size, batch_pause = params["delay"], params["batch_size"], params["batch_pause"]
-    cred = part.payload
-    items = part.items
-    total = len(items)
+def _delete_reload_config(route):
+    job = pg_client.get_collector_job(route["job_id"])
+    if (not job or not job["enabled"] or job["role"] != "primary"
+            or job["revision"] != route["revision"] or job["endpoint_id"] != route["endpoint_id"]):
+        raise DeleteError("Job 設定已變更，請重新預演")
+    try:
+        return job["reload_url"], _decrypt_password(job["token_enc"])
+    except InvalidToken:
+        raise DeleteError("Job Token 無法解密，請先確認設定")
 
-    if not dry_run:
-        try:
-            client = KepwareGatewayClient(cred["url"], verify=cred.get("verify", True))
-            client.login(cred["user"], cred["password"])
-            view.push_log("info", "Kepware Gateway 登入成功")
-        except Exception as e:
-            view.push_log("error", f"Kepware 登入失敗: {e}")
-            view.push_progress(total, total, 0, total, 0)
-            return {"total": total, "success": 0, "fail": total, "skip": 0,
-                    "errors": [{"name": "*", "reason": str(e)}]}
 
-    success = fail = 0
-    failed_items = []
-    cancelled_remaining = 0
-    for idx, item in enumerate(items, 1):
-        if view.cancelled:
-            cancelled_remaining = total - (idx - 1)
-            view.push_log("warning", f"已取消，尚有 {cancelled_remaining} 筆未處理")
-            break
-        tag = item["tag_name"]
-        ch = item["channel_name"]
-        dev = item["device_name"]
-        grp = item["tag_groups"] or None
-        if dry_run:
-            view.push_log("info", f"[預演] 模擬刪除 Tag: {ch}/{dev}/{grp or ''}/{tag}")
-            success += 1
-            view.add_result(tag, "success", "預演")
-        else:
+def _delete_reload(route):
+    result = send_reload(*_delete_reload_config(route))
+    log.info("同步刪除 Reload job_id=%s endpoint=%s HTTP=%s elapsed_ms=%s success=%s",
+             route["job_id"], route["endpoint_id"], result["http_status"],
+             result["elapsed_ms"], result["success"])
+    return result
+
+
+def _delete_worker(parts, batch, sync_only):
+    """每批獨立同步。所有 Gateway 都輪到、登入成功才解除訂閱，同一 Job 只 Reload 一次。"""
+    condition = threading.Condition()
+    arrived = 0
+    failure = ""
+
+    def prepare(view, part):
+        nonlocal arrived, failure
+        client = None
+        login_error = ""
+        if any(batch[it["tag_name"]]["stage"] not in ("formal", "skip") for it in part.items):
             try:
-                _kw_call_with_429_retry(
-                    view, f"刪除 {tag}",
-                    lambda ch=ch, dev=dev, tag=tag, grp=grp: client.delete_tag(ch, dev, tag, tag_group=grp))
-                view.push_log("success", f"[成功] 已刪除 Tag: {tag}")
-                success += 1
-                view.add_result(tag, "success", "")
-            except requests.HTTPError as e:
-                status = e.response.status_code if e.response is not None else "?"
-                if status == 404:
-                    view.push_log("warning", f"[略過] Tag 不存在: {tag}")
-                    success += 1
-                    view.add_result(tag, "success", "不存在")
-                else:
-                    view.push_log("error", f"[失敗] Tag: {tag} (HTTP {status})")
-                    fail += 1
-                    failed_items.append({"name": tag, "reason": f"HTTP {status}"})
-                    view.add_result(tag, "fail", f"HTTP {status}")
-            except Exception as e:
-                view.push_log("error", f"[異常] {tag}: {e}")
-                fail += 1
-                failed_items.append({"name": tag, "reason": str(e)})
-                view.add_result(tag, "fail", str(e))
+                cred = part.payload
+                client = KepwareGatewayClient(cred["url"], verify=cred.get("verify", True))
+                client.login(cred["user"], cred["password"])
+            except Exception as exc:
+                login_error = (str(exc) if isinstance(exc, RuntimeError) else "") or type(exc).__name__
+                if cred["password"]:
+                    login_error = login_error.replace(cred["password"], "***")
+        # enqueue_many 在同一把鎖內登記整批，跨台等待不會與其他批次形成相反順序。
+        with condition:
+            arrived += 1
+            if login_error:
+                failure = f"{part.name} 登入失敗，整批未送出（{login_error}）"
+            if arrived == len(parts) and not failure and not view.cancelled:
+                try:
+                    if parts[0].gateway_id is not None:
+                        ctx = _load_route_context()
+                        for p in parts:
+                            current = pg_client.get_gateway(p.gateway_id)
+                            if (not current or current["url"] != p.payload["url"] or
+                                    any(_resolve_route(it, ctx).gateway_id != p.gateway_id for it in p.items)):
+                                raise DeleteError("Gateway 路由已變更，請重新預演")
+                    if tag_delete.inspect_batch(pg_client, parts, sync_only) != batch:
+                        raise DeleteError("排隊期間點位或 Job 已變更，請重新預演")
+                    for route in {r["job"]["job_id"]: r["job"] for r in batch.values() if r["job"]}.values():
+                        _delete_reload_config(route)
+                    if not view.cancelled:
+                        tag_delete.unsubscribe(pg_client, batch, _delete_reload, lambda: view.cancelled)
+                except DeleteError as exc:
+                    failure = str(exc)
+                except Exception as exc:
+                    log.error("下架準備失敗 task=%s type=%s", view.id, type(exc).__name__)
+                    failure = "無法完成資料庫作業，請重新預演核對下架進度"
+            condition.notify_all()
+            while arrived < len(parts) and not failure and not view.cancelled:
+                condition.wait(timeout=0.25)
+                if arrived < len(parts) and not view.cancelled and any(
+                        gateway_queue.position(p.key, view.id) is None for p in parts):
+                    failure = "部分 Gateway 未能啟動，整批未送出"
+            if failure:
+                raise DeleteError(failure)
+        return client
 
-        view.push_progress(idx, total, success, fail, 0)
-        _pace(view, delay)
-        if success > 0 and success % batch_size == 0:
-            _sleep_interruptible(view, batch_pause)
+    def run(view, part):
+        client = None if view.params["dry_run"] else prepare(view, part)
+        return _kw_delete_worker(view, part, batch, client)
 
-    return {"total": total, "success": success, "fail": fail, "skip": 0,
-            "errors": failed_items, "cancelled_remaining": cancelled_remaining}
+    return run
 
 
-def _derive_delete_items(csv_rows: list) -> list:
-    """CSV 的 name / type → 刪除用的列（type 以 - 拆出 channel / device / tag_groups）。
-    刪除沒有暫存列，也沒有棟別/園區，路由只靠 channel（site / zone 皆空）。"""
-    derived = []
-    for row in csv_rows:
-        tag_name = _smart_get(row, "name")
-        tb_type = _smart_get(row, "type")
-        if not tag_name or not tb_type:
+def _kw_delete_worker(view, part, batch, client):
+    params = view.params
+    dry_run = params["dry_run"]
+    total = len(part.items)
+    success = fail = skip = cancelled_remaining = 0
+    errors, details = [], []
+    for idx, item in enumerate(part.items, 1):
+        if view.cancelled:
+            cancelled_remaining = total - idx + 1
+            break
+        name = item["tag_name"]
+        row = batch[name]
+        saved = row["snapshot"]
+        if row["stage"] == "skip":
+            skip += 1
+            details.append(dict(kind="delete", **item, collector="無資料", reload="不需要",
+                                kepware="略過", formal="無資料", skipped=True, resume=False))
+            view.add_result(name, "skip", "兩庫均無資料，略過")
+            view.push_progress(idx, total, success, fail, skip)
             continue
-        tp = tb_type.split("-")
-        derived.append({
-            "tag_name": tag_name,
-            "channel_name": tp[0] if len(tp) > 0 else "",
-            "device_name": tp[1] if len(tp) > 1 else "",
-            "tag_groups": ".".join(tp[2:]) if len(tp) > 2 else "",
-            "site": "",
-            "zone": "",
-        })
-    return derived
+        reason = ""
+        absent = False
+        called = False
+        try:
+            if row.get("error"):
+                raise DeleteError(row["error"])
+            if not dry_run:
+                if row["stage"] in ("kepware", "formal"):
+                    tag_delete.check_unsubscribed(pg_client, name)
+                if row["stage"] != "formal":
+                    called = True
+                    try:
+                        response = _kw_call_with_429_retry(
+                            view, f"刪除 {name}",
+                            lambda: client.delete_tag(item["channel_name"], item["device_name"], name,
+                                                      tag_group=item["tag_groups"] or None))
+                        if not isinstance(response, dict) or response.get("success") is not True:
+                            raise DeleteError("Kepware 未確認刪除成功，請核對後續作")
+                    except requests.HTTPError as exc:
+                        status = exc.response.status_code if exc.response is not None else "?"
+                        if status != 404:
+                            raise DeleteError(f"Kepware HTTP {status}")
+                        absent = True
+                    if row["stage"] == "gateway_only":
+                        row["stage"] = "done"
+                    else:
+                        tag_delete.mark_gateway_done(pg_client, batch, name)
+                if row["stage"] == "formal":
+                    tag_delete.finish(pg_client, name, row)
+        except DeleteError as exc:
+            reason = str(exc)
+        except Exception as exc:
+            log.error("下架失敗 task=%s tag=%s stage=%s type=%s", view.id, name, row["stage"], type(exc).__name__)
+            reason = ("正式表刪除失敗，請重新預演續作" if row["stage"] == "formal"
+                      else "無法確認 Kepware 刪除結果，請核對後續作")
+
+        if reason:
+            fail += 1
+            errors.append({"name": name, "reason": reason})
+        else:
+            success += 1
+        stage = row["stage"]
+        managed = "collector" in saved
+        details.append(dict(kind="delete", **item, target_table=saved.get("target", ""),
+                            job_name=(row["job"] or {}).get("job_name", saved.get("endpoint", "")),
+                            resume=row.get("pending", False), error=reason,
+                            collector=("待刪除" if stage == "collector" else "已刪除") if managed else "無資料",
+                            reload=("待執行" if dry_run and row["job"] else
+                                    "失敗" if stage == "reload" else "已完成") if managed else "不需要",
+                            kepware="已不存在" if absent else "已刪除" if stage in ("formal", "done") else "待刪除",
+                            formal=("已刪除" if stage == "done" else "待刪除") if saved["formal"] else "無資料"))
+        message = reason or ("預演" if dry_run else "已完成")
+        view.push_log("error" if reason else "info", f"{name} {message}")
+        view.add_result(name, "fail" if reason else "success", message)
+        view.push_progress(idx, total, success, fail, skip)
+        if called:
+            _pace(view, params["delay"])
+            if idx % params["batch_size"] == 0:
+                _sleep_interruptible(view, params["batch_pause"])
+    return dict(total=total, success=success, fail=fail, skip=skip, errors=errors,
+                cancelled_remaining=cancelled_remaining, details=details)
 
 
 @app.post("/api/kw/delete-batch")
 async def kw_delete_batch(req: KwBatchDeleteRequest, request: Request,
                           user: dict = Depends(require_role("admin", "operator"))):
-    """透過 Kepware API 批次刪除 Tag（從 CSV 推導路徑；背景任務）。
-
-    Gateway 自動判斷（依 type 的 channel）；同一台忙碌時排隊而非拒絕；可用
-    POST /api/tasks/{task_id}/cancel 取消。dry_run=true 只模擬、不碰 Kepware，不排隊、
-    不受批次點數上限限制。回應與輪詢方式見 API_SCHEMA.md。"""
+    """先預演，確認相同檔案、路由、訂閱、正式表與 Job 版本後才准許同步下架。"""
     rows = _csv_store_get(req.upload_id)
     if rows is None:
-        raise HTTPException(status_code=404, detail="找不到上傳的 CSV 資料，請重新上傳")
-
-    derived = _derive_delete_items(rows)
-    if not req.dry_run:
-        _check_batch("delete", len(derived))     # 預演不碰 Kepware，不受批次上限限制
-
-    username = user.get("sub", "") if isinstance(user, dict) else str(user)
-    params = {
-        "dry_run": req.dry_run,
-        "delay": req.delay, "batch_size": req.batch_size, "batch_pause": req.batch_pause,
-        "username": username,
-    }
-    initial_logs = []
+        raise HTTPException(404, "找不到上傳的 CSV 資料，請重新上傳")
+    username = user["sub"]
     try:
-        if derived:
-            plan = _plan_gateway_parts(derived, req.gateway_id, req.kw_gw_url,
-                                       req.kw_gw_username, req.kw_gw_password)
-        else:
-            # 沒有可處理的列：維持舊行為（任務立刻以 total=0 結束），不開任何 part
-            plan = _GatewayPlan("auto", [], [], None)
-            initial_logs.append(("warning", "無可處理的 Tag 資料"))
+        derived = tag_delete.derive_items(rows)
+        if not req.dry_run:
+            _check_batch("delete", len(derived))
+        plan = _plan_gateway_parts(derived, req.gateway_id, req.kw_gw_url,
+                                   req.kw_gw_username, req.kw_gw_password)
+        batch = tag_delete.inspect_batch(pg_client, plan.parts, req.sync_only)
+    except DeleteError as exc:
+        raise HTTPException(400, str(exc))
     except HTTPException:
         raise
-    except Exception as e:
-        log.error(f"[deleteBatch] 準備階段失敗: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"批次刪除準備失敗: {e}")
+    except Exception as exc:
+        log.error("下架核對失敗 type=%s", type(exc).__name__)
+        raise HTTPException(503, "無法核對正式表與 Collector DB，請確認連線、資料表及權限")
 
-    return _dispatch_gateway_job("kw_delete", "(Kepware 批次刪除)", params, plan,
-                                 _kw_delete_worker, dry_run=req.dry_run,
-                                 initial_logs=initial_logs)
+    fingerprint = tag_delete.digest([req.upload_id, req.gateway_id, req.sync_only, derived, batch])
+    # 舊 API 只有兩庫都沒有資料、原版 name/type 連字號格式才可直接刪 Kepware。
+    legacy = (all(r["stage"] == "gateway_only" for r in batch.values())
+              and all(_smart_get(r, "name") and "-" in _smart_get(r, "type") for r in rows))
+    preview = None
+    if not req.dry_run and (req.preview_task_id or not legacy):
+        preview = task_manager.get_task(req.preview_task_id)
+        if (plan.blocked or (plan.excluded or {}).get("blocked")
+                or not preview or preview.type != "kw_delete" or not preview.params["dry_run"]
+                or not preview.done or preview.cancelled or preview.summary["fail"]
+                or preview.params["username"] != username or preview.params.get("fingerprint") != fingerprint):
+            raise HTTPException(409, "請先完成相同清單的預演，確認 Gateway、Job 與兩庫資料未變更")
+    params = dict(dry_run=req.dry_run, delay=req.delay, batch_size=req.batch_size,
+                  batch_pause=req.batch_pause, username=username, fingerprint=fingerprint)
+    result = _dispatch_gateway_job("kw_delete", "(Kepware 批次刪除)", params, plan,
+                                   _delete_worker(plan.parts, batch, req.sync_only), dry_run=req.dry_run)
+    if preview:
+        preview.params.pop("fingerprint", None)
+    if not req.dry_run:
+        _log_activity(request, user, "kw_delete", f"下架 task={result['task_id']} 共 {len(batch)} 筆")
+    return result
 
 
 # ── data_type 檢查／校正（POST /api/kw/datatype-check）──────────────────────────
@@ -2689,8 +2779,11 @@ async def pg_derive_pg(req: DeriveRequest,
         if req.ids:
             rows = [r for r in rows if r["id"] in req.ids]
         results = pg_client.derive_pg_fields(rows)
+        enabled = bool(os.getenv("COLLECTOR_DB_DATABASE", "").strip())
+        routes = resolve_targets(pg_client, (r["target_table"] for r in results),
+                                 pg_client.get_collector_jobs()) if enabled and results else {}
         return {"data": results, "total": len(results),
-                "collector_enabled": bool(os.getenv("COLLECTOR_DB_DATABASE", "").strip()),
+                "collector_enabled": enabled, "collector_routes": routes,
                 "unmapped_count": sum(r["target_source"] != "mapping" for r in results)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"推導失敗: {e}")
@@ -2783,6 +2876,9 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
                     raise HTTPException(422, f"{d['tagname']} 的訂閱群組須為 low_freq 或 high_freq")
 
         # 2. 寫入正式表
+        pending = tag_delete.pending_names(pg_client, [r["tagname"] for r in derived])
+        if pending:
+            raise HTTPException(409, f"{pending[0]} 等 {len(pending)} 筆下架未完成，請先完成刪除")
         result = pg_client.import_formal(derived)
         log.info(f"[executePG] import_formal 結果: {result}")
 
@@ -2842,6 +2938,10 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
             "message": f"成功寫入 {result['inserted']} 筆至正式表"
         }
         if collector_result:
+            # 只統計兩個資料庫都寫入成功的最終表名，包含手動調整的值。
+            resp["collector_targets"] = dict(Counter(
+                d["target_table"] for d in derived if d["tagname"] not in error_tagnames
+            ))
             resp["collector_inserted"] = collector_result["inserted"]
             resp["collector_errors"] = collector_result["errors"]
             resp["message"] += f"，Collector {collector_result['inserted']} 筆"
@@ -2958,39 +3058,101 @@ async def collector_test_connection(user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"Collector DB 連線失敗: {e}")
 
 
-@app.post("/api/collector/reload")
-async def collector_reload(request: Request,
-                           user: dict = Depends(require_role("admin", "operator"))):
-    """呼叫 Collector /reload API 重新載入 tag 清單"""
-    reload_url = os.getenv("COLLECTOR_RELOAD_URL", "").strip()
-    reload_token = os.getenv("COLLECTOR_RELOAD_TOKEN", "").strip()
-    if not reload_url:
-        raise HTTPException(status_code=400, detail="未設定 COLLECTOR_RELOAD_URL 環境變數")
-    if not reload_token:
-        raise HTTPException(status_code=400, detail="未設定 COLLECTOR_RELOAD_TOKEN 環境變數")
+@app.get("/api/collector/jobs")
+def collector_jobs(user: dict = Depends(require_role("admin", "operator"))):
+    return pg_client.get_collector_jobs()
 
+
+def _save_collector_job(req, job_id, request, user):
+    token = req.token.get_secret_value().strip() if req.token else ""
+    if job_id is None and not token:
+        raise HTTPException(422, "新增 Job 必須填寫 Token")
+    if token and (not token.isascii() or not token.isprintable()):
+        raise HTTPException(422, "Token 含有無效的 HTTP 標頭字元")
+    if token and not os.getenv("KW_ENCRYPT_KEY", "").strip():
+        raise HTTPException(400, "請先設定 KW_ENCRYPT_KEY，才能安全儲存 Job Token")
     try:
-        resp = requests.post(
-            reload_url,
-            headers={"X-Reload-Token": reload_token},
-            timeout=30,
+        saved = pg_client.save_collector_job(
+            job_id, req.model_dump(exclude={"token"}), _encrypt_password(token) if token else None
         )
-        data = resp.json()
-        if resp.status_code == 200:
-            _log_activity(request, user, "collector_reload",
-                          f"Collector 重載成功，共 {data.get('total_tags', '?')} 筆 tag")
-            return {"success": True, **data}
-        else:
-            raise HTTPException(status_code=resp.status_code,
-                                detail=data.get("message", f"Collector 回傳 HTTP {resp.status_code}"))
-    except requests.RequestException as e:
-        log.error(f"[collector_reload] 呼叫失敗: {e}")
-        raise HTTPException(status_code=502, detail=f"無法連線 Collector: {e}")
-    except HTTPException:
-        raise
-    except Exception as e:
-        log.error(f"[collector_reload] 未預期錯誤: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Collector 重載失敗: {e}")
+    except UniqueViolation as exc:
+        if exc.diag.constraint_name == "collector_job_active_primary":
+            raise HTTPException(409, "此 Endpoint 已有啟用中的 Primary Job")
+        raise HTTPException(409, "Job 名稱或 Reload 網址已存在")
+    if saved is None:
+        if not pg_client.get_collector_job(job_id):
+            raise HTTPException(404, "Job 不存在")
+        raise HTTPException(400, "更換 Reload 網址時需重新填寫 Token")
+    action = "create_collector_job" if job_id is None else "update_collector_job"
+    _log_activity(request, user, action, f"Job ID={saved} Endpoint={req.endpoint_id}")
+    return {"id": saved, "success": True}
+
+
+@app.post("/api/collector/jobs")
+def create_collector_job(req: JobSettings, request: Request, user: dict = Depends(require_admin)):
+    return _save_collector_job(req, None, request, user)
+
+
+@app.put("/api/collector/jobs/{job_id}")
+def update_collector_job(job_id: int, req: JobSettings, request: Request,
+                         user: dict = Depends(require_admin)):
+    return _save_collector_job(req, job_id, request, user)
+
+
+@app.delete("/api/collector/jobs/{job_id}")
+def delete_collector_job(job_id: int, request: Request, user: dict = Depends(require_admin)):
+    if not pg_client.delete_collector_job(job_id):
+        raise HTTPException(404, "Job 不存在")
+    _log_activity(request, user, "delete_collector_job", f"Job ID={job_id}")
+    return {"success": True}
+
+
+@app.post("/api/collector/routes")
+def collector_routes(req: RouteRequest, user: dict = Depends(require_role("admin", "operator"))):
+    jobs = pg_client.get_collector_jobs()
+    legacy = not jobs and all(os.getenv(k, "").strip() for k in
+                              ("COLLECTOR_RELOAD_URL", "COLLECTOR_RELOAD_TOKEN"))
+    return {"jobs": jobs, "routes": resolve_targets(pg_client, req.targets, jobs),
+            "legacy_available": legacy}
+
+
+@app.post("/api/collector/reload")
+def collector_reload(request: Request, req: Optional[ReloadRequest] = None,
+                     user: dict = Depends(require_role("admin", "operator"))):
+    """每次只重載明確選定的 Job，阻塞式 HTTP 呼叫由 FastAPI 執行緒池處理。"""
+    if req is None:
+        if pg_client.get_collector_jobs():
+            raise HTTPException(409, "已設定 Collector Job，請指定 job_id")
+        url = os.getenv("COLLECTOR_RELOAD_URL", "").strip()
+        token = os.getenv("COLLECTOR_RELOAD_TOKEN", "").strip()
+        if not url or not token:
+            raise HTTPException(400, "請設定 Collector Job 或單機 COLLECTOR_RELOAD_URL、COLLECTOR_RELOAD_TOKEN")
+        label = "單機 .env"
+    else:
+        job = pg_client.get_collector_job(req.job_id)
+        if not job:
+            raise HTTPException(404, "Job 不存在")
+        if not job["enabled"] or job["role"] != "primary":
+            raise HTTPException(409, "只允許重載啟用中的 Primary Job")
+        if req.revision is not None and req.revision != job["revision"]:
+            raise HTTPException(409, "Job 已修改，請重新載入清單")
+        label = f"Job ID={req.job_id} Endpoint={job['endpoint_id']}"
+        url = job["reload_url"]
+        try:
+            token = _decrypt_password(job["token_enc"])
+        except InvalidToken:
+            _log_activity(request, user, "collector_reload", f"{label} Token 解密失敗")
+            raise HTTPException(400, "Job Token 無法解密，請確認 KW_ENCRYPT_KEY 並重新輸入 Token")
+
+    result = send_reload(url, token)
+    detail = (f"{label} {result['message']} HTTP={result['http_status']} "
+              f"格式={result['content_type']} 耗時={result['elapsed_ms']}ms 筆數={result['total_tags']}")
+    _log_activity(request, user, "collector_reload", detail)
+    if not result["success"]:
+        log.warning("[collector_reload] %s", detail)
+        # 上游 401 不可觸發 WebUI 全域 401 登出。
+        return JSONResponse(status_code=502, content={**result, "detail": result["message"]})
+    return result
 
 
 # ── IO Mapping ────────────────────────────────────────

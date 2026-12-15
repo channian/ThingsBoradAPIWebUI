@@ -1,0 +1,315 @@
+"""同步下架的雙庫、模擬 Gateway 和模擬 Job 整合測試。"""
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+from app import main as m, tag_delete
+from tests.exec_helpers import URL_A, URL_B, auth, make_two_gateways, post_delete
+from tests.fake_kepware import make_fake_kepware_client, poll_task, http_error
+from tests.test_collector_jobs import create, make_map, reply
+
+OP = auth("operator")
+TAG = "K66_B1F_WWWT_COD_TK302"
+PROFILE = "K66P1WWWT.WWWT.B1F.WWWT"
+ADDRESS = f"ns=2;s={PROFILE}.{TAG}"
+PG = m.pg_client
+
+
+def upload(client, body):
+    result = client.post("/api/csv/upload", headers=OP,
+                         files={"file": ("delete.csv", body.encode("utf-8-sig"), "text/csv")})
+    assert result.status_code == 200, result.text
+    return result.json()["upload_id"]
+
+
+def run(client, uid, preview=None, **kw):
+    resp = post_delete(client, OP, uid, dry_run=preview is None, preview_task_id=preview, **kw)
+    assert resp.status_code == 200, resp.text
+    tid = resp.json()["task_id"]
+    return tid, poll_task(client, OP, tid)["summary"]
+
+
+def seed(rows):
+    assert PG.import_formal(rows)["inserted"] == len(rows)
+    assert PG.import_collector_tags(rows)["inserted"] == len(rows)
+
+
+def sql(query, collector=False):
+    with (PG._get_collector_conn() if collector else PG._get_conn()) as conn, conn.cursor() as cur:
+        cur.execute(query)
+        return cur.fetchall() if cur.description else None
+
+
+def tables():
+    return [sql("SELECT tagname FROM tags ORDER BY tagname", db) for db in (True, False)]
+
+
+@pytest.fixture
+def setup(api_client, make_state, monkeypatch, tmp_path):
+    monkeypatch.setattr(m, "CSV_STORE_DIR", str(tmp_path))
+    a, b = make_two_gateways(structure_b={"K66P1WWWT": {"WWWT": ["B1F.WWWT"]}})
+    first, second = make_state(), make_state()
+    monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client({URL_A: first, URL_B: second}))
+    reload = Mock(return_value=reply(204, b""))
+    monkeypatch.setattr(requests, "post", reload)
+    make_map()
+    create(api_client)
+    create(api_client, endpoint="kep178")
+    seed([dict(tagname=TAG, tag_address=ADDRESS, target_table="Zone1_K3B_PMS", address="sensor")])
+    uid = upload(api_client, f"name,type\n{TAG},{PROFILE}")
+    return uid, first, second, reload
+
+
+def test_k66_preview_delete_and_job_order(api_client, setup):
+    uid, first, second, reload = setup
+    sql("CREATE TABLE zone1_k3b_pms (v int); INSERT INTO zone1_k3b_pms VALUES (42)", True)
+    assert post_delete(api_client, OP, uid).status_code == 409
+    tid, preview = run(api_client, uid)
+    item, = preview["details"]
+    assert (item["gateway"], item["tag_name"], item["channel_name"], item["device_name"],
+            item["tag_groups"], item["job_name"], item["formal"]) == (
+        "GW-B", TAG, "K66P1WWWT", "WWWT", "B1F.WWWT", "Job-kep179", "待刪除")
+    assert tables() == [[(TAG,)], [(TAG,)]]
+    assert not first.login_calls and not second.login_calls and not reload.called
+    assert not sql("SELECT * FROM tag_delete_pending")
+
+    def check_order(url, **kw):
+        assert url == "http://kep179.test:8777/reload"
+        assert kw["headers"]["X-Reload-Token"] == "secret-kep179"
+        assert tables() == [[], [(TAG,)]]
+        assert not second.delete_tag_calls
+        return reply(200, b'{"success":true}')
+
+    reload.side_effect = check_order
+    _, done = run(api_client, uid, tid)
+    assert done["success"] == 1 and not done["fail"], done
+    assert done["details"][0]["reload"] == "已完成"
+    assert not first.delete_tag_calls
+    assert second.delete_tag_calls == [dict(tag_name=TAG, channel_name="K66P1WWWT",
+                                            device_name="WWWT", tag_group="B1F.WWWT")]
+    assert tables() == [[], []]
+    assert sql("SELECT * FROM zone1_k3b_pms", True) == [(42,)]
+    assert not sql("SELECT * FROM tag_delete_pending")
+    assert post_delete(api_client, OP, uid, preview_task_id=tid).status_code == 409
+
+
+def test_two_gateways_share_reload_and_failed_job_resumes(api_client, setup):
+    _, first, second, reload = setup
+    seed([dict(tagname="T2", tag_address="ns=2;s=CHA.DEV1.2F.CHS.T2", target_table="extra"),
+          dict(tagname="T3", tag_address="ns=2;s=CHA.DEV1.T3", target_table="Zone8_K88_PMS")])
+    uid = upload(api_client, f"tAGNAME,DEVICE PROFILE\n{TAG},{PROFILE}\nT2,CHA-DEV1-2F.CHS\nT3,CHA-DEV1")
+    tid, _ = run(api_client, uid)
+    reload.side_effect = lambda url, **kw: reply(502, b"") if "178" in url else reply(204, b"")
+    _, result = run(api_client, uid, tid)
+    assert result["success"] == 2 and result["fail"] == 1, result
+    assert reload.call_count == 2
+    assert [x["tag_name"] for x in first.delete_tag_calls] == ["T2"]
+    assert [x["tag_name"] for x in second.delete_tag_calls] == [TAG]
+    assert tables() == [[], [("T3",)]]
+    assert sql("SELECT tagname,stage FROM tag_delete_pending") == [("T3", "reload")]
+    reload.side_effect = None
+    tid, preview = run(api_client, uid)
+    assert any(d["resume"] and d["tag_name"] == "T3" for d in preview["details"])
+    _, result = run(api_client, uid, tid)
+    assert not result["fail"] and reload.call_count == 3
+    assert [x["tag_name"] for x in first.delete_tag_calls] == ["T2", "T3"]
+    assert len(second.delete_tag_calls) == 1
+    assert tables() == [[], []]
+
+
+def test_gateway_failure_does_not_delete_formal_or_repeat_reload(api_client, setup):
+    uid, first, second, reload = setup
+    second.queue_delete_tag_error(TAG, http_error(500))
+    tid, _ = run(api_client, uid)
+    _, done = run(api_client, uid, tid)
+    assert done["fail"] == 1 and tables() == [[], [(TAG,)]]
+    assert sql("SELECT stage FROM tag_delete_pending") == [("kepware",)]
+    second.queue_delete_tag_error(TAG, http_error(404))
+    tid, preview = run(api_client, uid)
+    assert preview["details"][0]["reload"] == "已完成"
+    _, done = run(api_client, uid, tid)
+    assert done["success"] == 1 and tables() == [[], []]
+    assert reload.call_count == 1
+
+
+def test_pg_failure_only_retries_formal(api_client, setup):
+    uid, first, second, reload = setup
+    sql("CREATE TABLE hold AS SELECT tag_id FROM tags; ALTER TABLE hold ADD FOREIGN KEY(tag_id) REFERENCES tags(tag_id)")
+    tid, _ = run(api_client, uid)
+    _, done = run(api_client, uid, tid)
+    assert done["fail"] == 1 and tables() == [[], [(TAG,)]]
+    assert sql("SELECT stage FROM tag_delete_pending") == [("formal",)]
+    sql("DELETE FROM hold")
+    tid, _ = run(api_client, uid)
+    _, done = run(api_client, uid, tid)
+    assert done["success"] == 1 and tables() == [[], []]
+    assert reload.call_count == len(second.delete_tag_calls) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE tags SET tag_address='ns=2;s=other'",
+    "UPDATE tags SET target_table='missing'",
+    "UPDATE tags SET target_table='a'",
+    "UPDATE tags SET target_table='unused'",
+    "DELETE FROM tags",
+])
+def test_invalid_collector_blocks_all_changes(api_client, setup, change):
+    uid, first, second, reload = setup
+    sql(change, True)
+    before = tables()
+    for dry in (True, False):
+        assert post_delete(api_client, OP, uid, dry_run=dry).status_code == 400
+    assert tables() == before and not reload.called and not second.login_calls
+
+
+def test_preview_changed_or_not_owned(api_client, setup):
+    uid, first, second, reload = setup
+    tid, _ = run(api_client, uid)
+    assert post_delete(api_client, auth("admin"), uid, preview_task_id=tid).status_code == 409
+    sql("UPDATE tags SET description='replacement'")
+    assert post_delete(api_client, OP, uid, preview_task_id=tid).status_code == 409
+    assert not reload.called and not second.login_calls
+
+
+@pytest.mark.parametrize("body", [
+    "name,type\nA,CH-DV\nB,",
+    "name,type\nA,CH-DV\n,CH-DV",
+    "name,type\nA,CH-DV\nA,CH.DV",
+    "name,type\nA,CH..G",
+    "name,type\nA,CH-DV-",
+    "name,type\nA,MyDeviceProfile",
+    "name,type\nA,CH.DV-G",
+    "name,tag_name,type\nA,B,CH-DV",
+    "tagname,I/O DEVICE\nA,CH-DV",
+    "name,type\n",
+])
+def test_bad_csv_rejected_before_dispatch(api_client, setup, body):
+    uid = upload(api_client, body)
+    assert post_delete(api_client, OP, uid).status_code == 400
+    assert not setup[-1].called and not setup[2].login_calls
+
+
+def test_download_template(api_client):
+    import csv
+    data = api_client.get("/api/templates/delete", headers=OP).content.decode("utf-8-sig")
+    items = tag_delete.derive_items(list(csv.DictReader(data.splitlines())))
+    assert [it["tag_groups"] for it in items] == ["B1F.PMS", "3F.PMS"]
+
+
+def test_only_managed_web_mode_skips_absent_points(api_client, setup):
+    _, first, second, reload = setup
+    uid = upload(api_client, "name,type\nDONE,CHA.DEV1")
+    tid, result = run(api_client, uid, sync_only=True)
+    assert result["skip"] == 1 and not result["success"]
+    assert post_delete(api_client, OP, uid, preview_task_id=tid, sync_only=False).status_code == 409
+    _, result = run(api_client, uid, tid, sync_only=True)
+    assert result["skip"] == 1 and not first.login_calls and not reload.called
+
+
+def test_gateway_login_error_keeps_both_tables(api_client, setup):
+    uid, first, second, reload = setup
+    tid, _ = run(api_client, uid)
+    second.login_error = http_error(401)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1
+    assert not sql("SELECT * FROM tag_delete_pending")
+    assert tables() == [[(TAG,)], [(TAG,)]] and not reload.called
+
+
+def test_collector_failure_can_resume_without_losing_data(api_client, setup):
+    uid, first, second, reload = setup
+    sql("CREATE TABLE hold AS SELECT tag_id FROM tags; ALTER TABLE hold ADD FOREIGN KEY(tag_id) REFERENCES tags(tag_id)", True)
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1
+    assert tables() == [[(TAG,)], [(TAG,)]] and not reload.called
+    assert not second.delete_tag_calls
+    sql("DELETE FROM hold", True)
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["success"] == 1 and tables() == [[], []]
+
+
+def test_recreated_subscription_blocks_gateway_and_resume(api_client, setup):
+    uid, first, second, reload = setup
+
+    def replace(*args, **kw):
+        sql(f"INSERT INTO tags(tagname,tag_address,target_table) VALUES ('{TAG}','{ADDRESS}','extra')", True)
+        return reply(204, b"")
+
+    reload.side_effect = replace
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1 and not second.delete_tag_calls
+    assert tables() == [[(TAG,)], [(TAG,)]]
+    assert post_delete(api_client, OP, uid, dry_run=True).status_code == 400
+
+
+def test_changed_endpoint_blocks_retry(api_client, setup):
+    uid, first, second, reload = setup
+    reload.return_value = reply(500, b"")
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1 and not second.delete_tag_calls
+    sql("UPDATE table_endpoint_map SET endpoint_id='kep178' WHERE target_table='zone1_k3b_pms'", True)
+    assert post_delete(api_client, OP, uid, dry_run=True).status_code == 400
+    assert tables() == [[], [(TAG,)]]
+    assert reload.call_count == 1
+
+
+def test_pending_stops_recreation(api_client, setup):
+    from tests.exec_helpers import seed_kw_row, post_kw
+    uid, first, second, reload = setup
+    reload.return_value = reply(503, b"")
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1
+    seed_kw_row(TAG, device_profile="K66P1WWWT-WWWT-B1F-WWWT")
+    resp = post_kw(api_client, OP)
+    assert poll_task(api_client, OP, resp.json()["task_id"])["summary"]["fail"] == 1
+    assert not second.create_tag_calls
+    PG.upsert_tb_profile("K66P1WWWT-WWWT-B1F-WWWT", "extra")
+    resp = api_client.post("/api/pg/execute/pg", headers=OP, json={})
+    assert resp.status_code == 409 and "下架" in resp.text
+    assert tables() == [[], [(TAG,)]]
+
+
+def test_changed_target_during_queue_blocks_writes(api_client, setup):
+    uid, first, second, reload = setup
+    tid, _ = run(api_client, uid)
+    gate = second.add_gate("login")
+    resp = post_delete(api_client, OP, uid, preview_task_id=tid)
+    gate.wait_entered()
+    sql("UPDATE tags SET target_table='extra'", True)
+    gate.open()
+    result = poll_task(api_client, OP, resp.json()["task_id"])["summary"]
+    assert result["fail"] == 1 and tables() == [[(TAG,)], [(TAG,)]]
+    assert not second.delete_tag_calls and not reload.called
+
+
+def test_reload_cancel_resumes_without_second_reload(api_client, setup):
+    import threading
+    uid, first, second, reload = setup
+    entered, released = threading.Event(), threading.Event()
+
+    def hold(*args, **kwargs):
+        entered.set()
+        assert released.wait(timeout=5)
+        return reply(204, b"")
+
+    tid, _ = run(api_client, uid)
+    reload.side_effect = hold
+    task = post_delete(api_client, OP, uid, preview_task_id=tid).json()["task_id"]
+    try:
+        assert entered.wait(timeout=5)
+        assert api_client.post(f"/api/tasks/{task}/cancel", headers=OP).status_code == 200
+    finally:
+        released.set()
+    result = poll_task(api_client, OP, task)["summary"]
+    assert result["cancelled"] and result["cancelled_remaining"] == 1
+    assert not second.delete_tag_calls and tables() == [[], [(TAG,)]]
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["success"] == 1 and reload.call_count == 1
+    assert len(second.delete_tag_calls) == 1 and tables() == [[], []]

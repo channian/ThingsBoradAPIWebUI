@@ -122,7 +122,7 @@ upload_id
 | `matched_loc` | `location_config` 中第一個 `site` 等於本列 `site` 者 → 提供 `zone`、`bu` |
 | **`tb_type`**（= Kepware DeviceProfile） | ① CSV `device_profile` 有值就用 → ② `driver_type` 為 IFIX：`{nodename}-{zone}-{site_prefix}-{system}` → ③ 其他：`{nodename}-{system}-{floor}-{system}` |
 | `channel_name` / `device_name` / `tag_groups` | `tb_type.split("-")` → `tp[0]` / `tp[1]` / `".".join(tp[2:])` |
-| 建點 `address` | OPC、OPC-UA、IGS 使用 `ns=2;s={channel}.{device}.{tag_groups}.{io_address}`，略過空群組。IFIX-OPC 暫按 IFIX 處理，使用原始感測器地址，待現場核對。 |
+| 建點 `address` | OPC、OPC-UA、IGS 使用 `ns=2;s={io_address}`。已含前綴時直接沿用，空值不補。建點路徑分欄傳送。IFIX-OPC 暫按 IFIX 處理，使用原始感測器地址，待現場核對。 |
 | `profile_exists` | `tb_type` 是否存在於 `tb_device_profile` |
 | `tabname` | 該 profile 的 `description` |
 
@@ -294,7 +294,19 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 ## ⑥ Collector Reload
 
 - `GET /api/collector/test`：連 Collector DB 回 `version()`
-- `POST /api/collector/reload`（`main.py:1911`）：需 `COLLECTOR_RELOAD_URL` + `COLLECTOR_RELOAD_TOKEN`（缺任一 → 400）。發 `POST` 帶標頭 `X-Reload-Token`、**無 body**、timeout 30s。200 → 回 `{success, **data}`（含 `total_tags`）；連線失敗 → 502；其他 → 500
+- WebUI 主庫 `collector_job` 儲存各支 Job 設定，Token 使用 `KW_ENCRYPT_KEY` 加密。管理員維護，operator 也能查詢和重載。
+- `target_table` → Collector DB 唯讀 `table_endpoint_map` → `endpoint_id` → 啟用中的 Primary Job。表名只在查詢時忽略大小寫，無法唯一對應時提示。Endpoint ID 取自各支 Job 的 .env，與 Gateway 主鍵分開。
+- Step 6 依本頁最近一次成功寫入的點位預選 Job。每支只送一次，需按鈕確認，失敗可單獨重試。沒有匯入紀錄也能手動選取。網頁重整清空上次統計。
+- `POST /api/collector/reload` 帶 job_id、revision，後端向選定的 Job POST，使用 X-Reload-Token，無 body，逾時 30 秒。結果寫入操作日誌。上游失敗回 502 並附原始 HTTP 狀態碼，完整規格見 [API_SCHEMA](../API_SCHEMA.md)。
+
+---
+
+## 批次下架
+
+- 使用原始 Tag Name 和 Kepware 路徑，接受 `Channel.Device.Group` 或舊連字號格式。預演會核對 Collector 的完整 `tag_address`、`target_table`、Endpoint、Primary Job 與正式表的資料列版本。WebUI 會略過兩庫都無資料且沒有續作紀錄的點位。
+- 操作人員確認後，系統等到各台 Gateway 都可用才刪除 Collector DB 的 `tags` 訂閱。交易提交後按 Job 合併 Reload，再刪除對應的 Kepware Tag，最後刪除 PG 正式表的原始資料列。保留暫存列及歷史採集值。
+- 主庫 `tag_delete_pending` 記錄下一個步驟。取消無法撤銷已提交的資料庫變動，已移除的訂閱仍會觸發 Reload。失敗或中斷後重新上傳原檔、預演及確認。等待下架期間禁止用相同 Tag 重新建點或寫入正式表。
+- Reload 失敗時該 Job 的 Kepware 點與正式列保留。若只剩正式表清除失敗，續作不呼叫 Reload 或 Kepware。已重新建立的訂閱、正式資料版本或 Endpoint 與紀錄不符時停止，需人工核對。詳見 [API 契約](../API_SCHEMA.md)。
 
 ---
 
@@ -360,7 +372,7 @@ Kepware API Gateway 端限速為**滑動視窗 60 次/分鐘**（per `IP + 帳�
 
 | 項目 | 說明 |
 |------|------|
-| 三處地址 | 正式表存原始 I/O ADDRESS。OPC 建點和 Job 共用前綴與 Kepware 路徑，分別以 I/O ADDRESS 和 Tag Name 結尾。見 [K61 範例](HANDOFF.md)。 |
+| 三處地址 | 正式表存原始 I/O ADDRESS。OPC 建點只在 I/O ADDRESS 前補 `ns=2;s=`。Job 地址則使用 `ns=2;s=` 加上 Kepware 建點路徑與 Tag Name。見 [K61 範例](HANDOFF.md)。 |
 
 ---
 
@@ -371,7 +383,7 @@ Kepware API Gateway 端限速為**滑動視窗 60 次/分鐘**（per `IP + 帳�
 | `PG_HOST` / `PG_PORT` / `PG_DATABASE` / `PG_USER` / `PG_PASSWORD` | localhost / 5432 / — | 主資料庫 |
 | `PG_CONNECT_TIMEOUT` | 10 | 連線逾時（避免 PG 不可達時卡住 thread） |
 | `COLLECTOR_DB_DATABASE` | 空則**跳過** Collector 寫入 | Collector DB 名稱（同主機） |
-| `COLLECTOR_RELOAD_URL` / `COLLECTOR_RELOAD_TOKEN` | — | Step 6 Reload webhook |
+| `COLLECTOR_RELOAD_URL` / `COLLECTOR_RELOAD_TOKEN` | — | 僅供無 Job 設定時手動重載單機 |
 | `KW_ENCRYPT_KEY` | 內建不安全預設值（僅警告） | Gateway 密碼 Fernet 金鑰，**正式環境務必設定**；變更後既有密碼需重新輸入 |
 | `KW_GW_VERIFY_SSL` / `KW_GW_CA_BUNDLE` / `KW_GW_USE_PROXY` | true / — / false | Gateway SSL 與 Proxy 全域預設（個別 gateway 的 `verify_ssl` 可覆蓋） |
 | `CSV_UPLOAD_MAX_BYTES` / `CSV_UPLOAD_MAX_ROWS` / `CSV_UPLOAD_CLEANUP_DAYS` | 10485760 / 50000 / 30 | CSV 上傳限制與暫存檔清理 |

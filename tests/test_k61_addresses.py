@@ -3,16 +3,37 @@ from tests.exec_helpers import make_gateway, post_kw
 from tests.fake_kepware import make_fake_kepware_client, poll_task
 
 
+def test_kepware_path_changes_only_the_job_read_address(api_client):
+    """在不同 Channel、Device、Group 建立同一來源的點位，不應改寫感測器地址。"""
+    pg = main.pg_client
+    row = dict(tag_name="K61_3F_PMS_A", io_device="OPC", io_address="PLC.A",
+               device_profile="NODE-PMS-3F-PMS")
+    rows = [row, dict(row, kw_channel="ALT", kw_device="DV", kw_tag_groups="B1F.CHS"),
+            dict(row, kw_tag_groups="")]
+    tags = pg.derive_kw_fields(rows)
+    assert [t["address"] for t in tags] == ["ns=2;s=PLC.A"] * 3
+    assert [(t["channel_name"], t["device_name"], t["tag_groups"]) for t in tags] == [
+        ("NODE", "PMS", "3F.PMS"), ("ALT", "DV", "B1F.CHS"), ("NODE", "PMS", "")]
+    assert [r["tag_address"] for r in pg.derive_pg_fields(rows)] == [
+        "ns=2;s=NODE.PMS.3F.PMS.K61_3F_PMS_A",
+        "ns=2;s=ALT.DV.B1F.CHS.K61_3F_PMS_A",
+        "ns=2;s=NODE.PMS.K61_3F_PMS_A",
+    ]
+
+
 def test_sensor_driver_variants_and_prefixes(api_client):
     pg = main.pg_client
     pg.upsert_device("DEVICE1", "OPC-UA")
     sensor = "PLC.A"
     full = "ns=2;s=NODE.PMS.3F.PMS.PLC.A"
     common = dict(tag_name="K61_3F_PMS_A", system_code="PMS", scada_node_name="NODE", site="K61P1")
+    drivers = ("OPC", "OPC-UA", "OPC_UA", "IGS", "DEVICE1")
     rows = [dict(common, io_device=driver, io_address=value)
-            for driver in ("OPC", "OPC-UA", "OPC_UA", "IGS", "DEVICE1")
-            for value in (sensor, "ns=2;s=" + sensor, full)]
-    assert {r["address"] for r in pg.derive_kw_fields(rows)} == {full}
+            for driver in drivers
+            for value in (sensor, "ns=2;s=" + sensor, full, "")]
+    assert [r["address"] for r in pg.derive_kw_fields(rows)] == [
+        "ns=2;s=PLC.A", "ns=2;s=PLC.A", full, ""
+    ] * len(drivers)
     ifix = dict(common, io_device="IFIX-OPC", io_address=sensor, device_profile="NODE-Zone6-K61-PMS")
     row, = pg.derive_kw_fields([ifix])
     assert (row["driver_type"], row["address"]) == ("IFIX", sensor)
@@ -55,6 +76,6 @@ def test_k61_addresses_from_csv(api_client, admin_headers, make_state, monkeypat
         assert (group, unit, target) == ("high_freq", "KWH", "Zone6_K61_PMS")
     assert preview_row["address"] == call["address"]
     assert (call["address"], job_address) == (
-        "ns=2;s=K61P1PMS.PMS.3F.PMS.K61_3F_CUB_PM.NC1_HV_203.KWH_LO",
+        "ns=2;s=K61_3F_CUB_PM.NC1_HV_203.KWH_LO",
         "ns=2;s=K61P1PMS.PMS.3F.PMS.K61_3F_PMSH_NC1_HV_203_PM_KWH_LO",
     )

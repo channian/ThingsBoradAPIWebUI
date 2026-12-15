@@ -7,6 +7,7 @@ PostgreSQL 資料庫客戶端
 import os
 import logging
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Optional
 
 import psycopg2
@@ -213,6 +214,13 @@ class PGClient:
         with self._get_conn() as conn:
             self._ensure_ref_tables(conn)
             self._ensure_extra_columns(conn)
+            with conn.cursor() as cur:
+                for table, filename in (("collector_job", "001_collector_job.sql"),
+                                        ("tag_delete_pending", "002_tag_delete_pending.sql")):
+                    cur.execute("SELECT to_regclass(%s)", (table,))
+                    if cur.fetchone()[0] is None:
+                        migration = Path(__file__).parent / "migrations" / filename
+                        cur.execute(migration.read_text(encoding="utf-8"))
 
     def test_connection(self) -> dict:
         """測試 PG 連線並確保參照表存在"""
@@ -1164,6 +1172,54 @@ class PGClient:
             'sql_preview': sql_preview,
         }
 
+    # Job 設定在 WebUI DB。token_enc 僅限發出 Reload 時讀取。
+    def get_collector_jobs(self):
+        with self._get_conn() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute("""SELECT id, job_name, endpoint_id, reload_url, role, enabled,
+                                  description, revision FROM collector_job ORDER BY endpoint_id, id""")
+            return [dict(row) for row in cur.fetchall()]
+
+    def get_collector_job(self, job_id):
+        with self._get_conn() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute("SELECT * FROM collector_job WHERE id = %s", (job_id,))
+            return cur.fetchone()
+
+    def save_collector_job(self, job_id, fields, token_enc):
+        values = {**fields, "id": job_id, "token_enc": token_enc}
+        with self._get_conn() as conn, conn.cursor() as cur:
+            if job_id is None:
+                cur.execute("""
+                    INSERT INTO collector_job
+                        (job_name, endpoint_id, reload_url, token_enc, role, enabled, description)
+                    VALUES (%(job_name)s, %(endpoint_id)s, %(reload_url)s, %(token_enc)s,
+                            %(role)s, %(enabled)s, %(description)s) RETURNING id
+                """, values)
+            else:
+                cur.execute("""
+                    UPDATE collector_job SET job_name=%(job_name)s, endpoint_id=%(endpoint_id)s,
+                        reload_url=%(reload_url)s, token_enc=COALESCE(%(token_enc)s, token_enc),
+                        role=%(role)s, enabled=%(enabled)s, description=%(description)s,
+                        revision=revision+1
+                    WHERE id=%(id)s AND (reload_url=%(reload_url)s OR %(token_enc)s IS NOT NULL)
+                    RETURNING id
+                """, values)
+            row = cur.fetchone()
+            return row[0] if row else None
+
+    def delete_collector_job(self, job_id):
+        with self._get_conn() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM collector_job WHERE id=%s", (job_id,))
+            return cur.rowcount > 0
+
+    def read_collector_endpoints(self, targets):
+        """僅查詢外部對照表，不在 Collector DB 新建或修正對照。"""
+        with self._get_collector_conn() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT lower(btrim(target_table)), btrim(endpoint_id)
+                FROM table_endpoint_map WHERE lower(btrim(target_table)) = ANY(%s)
+            """, (list(targets),))
+            return cur.fetchall()
+
     # ── Collector DB 寫入 ──────────────────────────────
 
     def _get_collector_conn_params(self):
@@ -1313,9 +1369,7 @@ class PGClient:
                 continue
             # 覆寫優先：使用者在 UI 手動設定的值優先於推導值
             channel_name, device_name, tag_groups = _kw_path(row, base)
-            address = base["io_address"]
-            if address and base["driver_type"].upper() in ("OPC", "OPC_UA"):
-                address = _opc_address(channel_name, device_name, tag_groups, address, sensor=True)
+            address = _sensor_address(base["io_address"], base["driver_type"])
             overridden = bool(
                 (row.get("kw_channel") and row["kw_channel"] != base["channel_name"])
                 or (row.get("kw_device") and row["kw_device"] != base["device_name"])
@@ -1449,7 +1503,7 @@ class PGClient:
             department = owner_dept.get(data_owner, "")
             channel, device, group = _kw_path(row, base)
             # Job 讀的是 Kepware 上的 Tag，與現場驅動程式的來源地址分開。
-            job_address = _opc_address(channel, device, group, base["tag_name"])
+            job_address = _collector_address(channel, device, group, base["tag_name"])
 
             matched_loc = base["matched_loc"]
             bu = matched_loc["bu"] if matched_loc else ""
@@ -1573,21 +1627,24 @@ def _kw_path(row: dict, base: dict) -> tuple:
             group if group is not None else base["tag_groups"])
 
 
-def _opc_address(channel, device, group, leaf, *, sensor=False):
-    """共用 Kepware 路徑，尾段由呼叫端指定感測器地址或 Tag 名稱。"""
-    if not channel or not device or not leaf:
+def _sensor_address(io_address: str, driver_type: str) -> str:
+    """CSV 已提供現場位址。OPC 類驅動僅補協定前綴，與建點路徑無關。"""
+    if not io_address or driver_type.upper() not in ("OPC", "OPC_UA"):
+        return io_address
+    prefix = "ns=2;s="
+    if io_address == prefix:
+        return ""
+    return io_address if io_address.startswith(prefix) else prefix + io_address
+
+
+def _collector_address(channel, device, group, tag_name):
+    """Job 依 Kepware 的建點路徑及 Tag Name 讀取。"""
+    if not channel or not device or not tag_name:
         return ""
     path = f"{channel}.{device}."
     if group:
         path += f"{group}."
-    if sensor:
-        if leaf.startswith("ns=2;s="):
-            leaf = leaf[len("ns=2;s="):]
-        if leaf.startswith(path):
-            return "ns=2;s=" + leaf
-        if not leaf:
-            return ""
-    return f"ns=2;s={path}{leaf}"
+    return f"ns=2;s={path}{tag_name}"
 
 
 def _derive_base_fields(row: dict, devices_cache: dict,
