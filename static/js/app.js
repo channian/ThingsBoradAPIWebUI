@@ -132,6 +132,7 @@ createApp({
 
         // 登出時清空所有記憶體狀態，避免換使用者後殘留前一人資料
         function _resetState() {
+            stagingRequest++
             _taskEpoch++          // 讓進行中的任務輪詢迴圈停止，不把舊使用者的任務狀態寫進新工作階段
             gwList.value = []; selectedGwId.value = null
             Object.assign(structureSync, { loading: false, results: [], done: 0, total: 0 })
@@ -142,7 +143,8 @@ createApp({
             Object.assign(imp, { fileName: null, totalRows: 0, headers: [], preview: [], importing: false, result: null, uploadId: null })
             Object.assign(staging, { data: [], total: 0, page: 0, totalPages: 0, filterTb: '', filterPg: '', filterScale: '', clearing: false, deleting: false, selectedIds: [] })
             Object.assign(kwDerive, { data: [], loading: false, executing: false, savingOverrides: false, task: _newTask(), derivedGw: undefined, derivedVer: 0 })
-            Object.assign(pgDerive, { data: [], loading: false, executing: false, result: null })
+            Object.assign(pgDerive, { data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '' })
+            refForm.key = refForm.value = ''
             Object.assign(scaleDerive, { data: [], loading: false, executing: false, task: _newTask(), notBuiltCount: 0, derivedGw: undefined, derivedVer: 0 })
             Object.assign(collectorState, { testing: false, reloading: false, status: null, message: '' })
             Object.assign(pgConn, { testing: false, status: '', statusText: '未連線' })
@@ -412,8 +414,21 @@ createApp({
             finally { staging.deleting = false }
         }
 
+        let stagingRequest = 0
+        watch(() => [staging.filterTb, staging.filterPg, staging.filterScale], () => {
+            if (!auth.token || importStep.value !== 1) return
+            staging.page = 0
+            loadStaging()
+        })
+        watch(importStep, step => {
+            if (step === 1) loadStaging()
+        })
+
         async function loadStaging() {
+            const request = ++stagingRequest
             staging.selectedIds = []
+            staging.data = []
+            staging.error = ''
             try {
                 const resp = await fetch('/api/pg/staging/query', {
                     method: 'POST', headers: _headers(),
@@ -424,11 +439,20 @@ createApp({
                         scale_status: staging.filterScale || null,
                     }),
                 })
-                if (!resp.ok) throw new Error('Query failed')
+                if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
+                if (request !== stagingRequest) return
+                if (staging.page > 0 && staging.page >= data.total_pages) {
+                    staging.page = 0
+                    return loadStaging()
+                }
                 staging.data = data.data; staging.total = data.total
                 staging.totalPages = data.total_pages
-            } catch (e) { console.error('載入暫存資料失敗:', e) }
+            } catch (e) {
+                if (request !== stagingRequest) return
+                staging.error = '暫存表查詢失敗：' + e.message
+                staging.total = staging.totalPages = 0
+            }
         }
 
         // ── 背景任務（Step 3 建點 / Step 5 Scale / 批次刪除共用）──
@@ -773,34 +797,55 @@ createApp({
         }
 
         // Step 4: PG Derive + Execute
-        const pgDerive = reactive({ data: [], loading: false, executing: false, result: null })
+        const pgDerive = reactive({ data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '' })
+        const scanGroups = ['high_freq', 'low_freq']
+        const pgUnmapped = computed(() => pgDerive.collector
+            ? pgDerive.data.filter(r => r.target_source !== 'mapping').length : 0)
+        const pgInvalid = computed(() => pgDerive.collector && pgDerive.data.some(r =>
+            !r.target_table.trim() || !scanGroups.includes(r.scan_group) || !r.tag_address))
+        function applyScanGroup() {
+            if (!scanGroups.includes(pgDerive.batchGroup)) return
+            for (const r of pgDerive.data) r.scan_group = pgDerive.batchGroup
+            pgDerive.batchGroup = ''
+        }
 
-        async function derivePg() {
-            pgDerive.loading = true; pgDerive.result = null
+        async function derivePg(keepResult = false) {
+            pgDerive.loading = true
+            if (keepResult !== true) pgDerive.result = null
+            pgDerive.data = []
+            pgDerive.batchGroup = ''
             try {
                 const resp = await fetch('/api/pg/derive/pg', {
                     method: 'POST', headers: _headers(),
                     body: JSON.stringify({ pg_status: 'pending' }),
                 })
-                if (!resp.ok) { const e = await resp.json(); throw new Error(e.detail) }
+                if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
-                pgDerive.data = data.data || []
+                pgDerive.collector = data.collector_enabled
+                pgDerive.data = (data.data || []).map(r => ({ ...r, initialTarget: r.target_table }))
             } catch (e) { alert('PG 推導失敗: ' + e.message) }
             finally { pgDerive.loading = false }
         }
 
         async function executePg() {
-            if (!pgDerive.data.length) return
-            if (!confirm(`確定要將 ${pgDerive.data.length} 筆資料寫入 PG 正式表？`)) return
+            if (!pgDerive.data.length || pgInvalid.value || pgDerive.executing || pgDerive.loading) return
+            const warning = pgUnmapped.value ? `有 ${pgUnmapped.value} 筆缺少目標表對照，請確認已核對表內的建議或手動填入值。\n` : ''
+            if (!confirm(`${warning}確定要將 ${pgDerive.data.length} 筆資料寫入 PG 正式表${pgDerive.collector ? '及 Collector' : ''}？`)) return
+            const body = { ids: pgDerive.data.map(r => r.id) }
+            if (pgDerive.collector) {
+                body.collector = Object.fromEntries(pgDerive.data.map(r => [r.id, {
+                    scan_group: r.scan_group, unit: r.unit, target_table: r.target_table.trim(),
+                }]))
+            }
             pgDerive.executing = true; pgDerive.result = null
             try {
                 const resp = await fetch('/api/pg/execute/pg', {
-                    method: 'POST', headers: _headers(), body: JSON.stringify({}),
+                    method: 'POST', headers: _headers(), body: JSON.stringify(body),
                 })
-                if (!resp.ok) { const e = await resp.json(); throw new Error(e.detail) }
+                if (!resp.ok) throw new Error(await _respDetail(resp))
                 pgDerive.result = await resp.json()
-                await derivePg()
-            } catch (e) { pgDerive.result = { inserted: 0, message: e.message } }
+                await derivePg(true)
+            } catch (e) { pgDerive.result = { failed: true, message: e.message } }
             finally { pgDerive.executing = false }
         }
 
@@ -822,7 +867,7 @@ createApp({
             try {
                 const resp = await fetch('/api/pg/derive/scale', {
                     method: 'POST', headers: _headers(),
-                    body: JSON.stringify({ scale_status: 'pending' }),
+                    body: JSON.stringify({ scale_status: 'pending', enabled_only: true }),
                 })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
@@ -843,7 +888,7 @@ createApp({
             }
             if (!confirm(`確定要設定 ${s.willSend} 筆 Tag 的 Scale？\nGateway：${_gwModeText()}${_sendNotes(s)}`)) return
             // 自動模式不帶 gateway_id；單台模式帶 gateway_id
-            const body = { delay: scaleDerive.delay, batch_size: scaleDerive.batchSize, batch_pause: scaleDerive.batchPause }
+            const body = { enabled_only: true, delay: scaleDerive.delay, batch_size: scaleDerive.batchSize, batch_pause: scaleDerive.batchPause }
             if (selectedGwId.value) body.gateway_id = selectedGwId.value
             await _runGatewayTask(scaleDerive, '/api/pg/execute/scale', body, 'Scale 設定', () => deriveScale(true))
         }
@@ -1094,7 +1139,8 @@ createApp({
             { key: 'ownerships', label: 'Ownership' },
             { key: 'devices', label: 'Device' },
             { key: 'systems', label: 'System' },
-            { key: 'tb-profiles', label: 'TB Profile' },
+            { key: 'tb-profiles', label: '目標表對照（TB Profile）' },
+            { key: 'units', label: '單位對照' },
         ]
         const refData = reactive({})
         const activeRefTable = ref(null)
@@ -1104,9 +1150,25 @@ createApp({
             devices: ['id', 'device_name', 'driver_type', 'site', 'system_code'],
             systems: ['id', 'system_code', 'system_name'],
             'tb-profiles': ['id', 'name', 'description'],
+            units: ['id', 'keyword', 'unit'],
+        }
+        const refForm = reactive({ key: '', value: '' })
+        async function saveMapping() {
+            const key = activeRefTable.value
+            const name = refForm.key.trim(), value = refForm.value.trim()
+            if (!name || !value) return
+            const body = key === 'units' ? { keyword: name, unit: value } : { name, description: value }
+            try {
+                const resp = await fetch(`/api/pg/ref/${key}`, {
+                    method: 'POST', headers: _headers(), body: JSON.stringify(body),
+                })
+                if (!resp.ok) throw new Error(await _respDetail(resp))
+                await loadRefTable(key)
+            } catch (e) { alert('儲存失敗：' + e.message) }
         }
 
         async function loadRefTable(key) {
+            refForm.key = refForm.value = ''
             activeRefTable.value = key
             try {
                 const resp = await fetch(`/api/pg/ref/${key}`, { headers: _headers() })
@@ -1117,10 +1179,11 @@ createApp({
         async function deleteRefRow(table, id) {
             if (!confirm('確定刪除此筆資料？')) return
             try {
-                await fetch('/api/pg/ref/delete', {
+                const resp = await fetch('/api/pg/ref/delete', {
                     method: 'POST', headers: _headers(),
-                    body: JSON.stringify({ table, id }),
+                    body: JSON.stringify({ table: ({ units: 'collector_unit_map', 'tb-profiles': 'tb_device_profile' })[table] || table, id }),
                 })
+                if (!resp.ok) throw new Error(await _respDetail(resp))
                 if (activeRefTable.value) loadRefTable(activeRefTable.value)
             } catch (e) { alert('刪除失敗: ' + e.message) }
         }
@@ -1398,7 +1461,7 @@ createApp({
             kwDerive, KW_DATA_TYPES, KW_DATA_TYPE_UNVERIFIED_TIP, kwTypeUnverified, kwTypeKnown, deriveKw, executeKw, saveAllKwOverrides, rowStatus,
             kwRoute, kwStale, scaleRoute, scaleStale, routeBlocked, rowSkipped, routeBadge,
             cancelTask, resumeTask,
-            pgDerive, derivePg, executePg,
+            pgDerive, derivePg, executePg, pgUnmapped, pgInvalid, scanGroups, applyScanGroup,
             scaleDerive, deriveScale, executeScale,
             collectorState, testCollector, reloadCollector,
             delState, handleDeleteFile, onDeleteDrop, executeDelete, downloadDeleteTemplate,
@@ -1406,7 +1469,7 @@ createApp({
             ioMapping, executeIoMapping, downloadIoMapping,
             historyList, loadHistory,
             pgConn, testPgConn,
-            refTables, refData, activeRefTable, refTableCols, loadRefTable, deleteRefRow,
+            refTables, refData, activeRefTable, refTableCols, loadRefTable, deleteRefRow, refForm, saveMapping,
             queuePanel, TASK_TYPE_LABELS, openQueuePanel, closeQueuePanel, loadQueue, queueStateText, cancelQueuedTask,
             routeMap, routeValueInput, loadRoutes, saveRoute, deleteRoute, pickRoute,
             userList, showUserCreate, newUser, loadUsers, createUser, resetUserPw, deleteUser,

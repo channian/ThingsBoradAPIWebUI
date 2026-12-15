@@ -555,6 +555,7 @@ Excel 風格，擇一符合即可，皆不分大小寫）：
 | `data_owner` | `DataOwner` |
 | `device_profile` | （同名） |
 | `scan_group` | `Scan Group` |
+| `unit` | `Unit` / `單位` |
 
 **Request Body**
 
@@ -724,6 +725,7 @@ curl -X POST http://localhost:9000/api/pg/staging/import \
 #### POST /api/kw/derive
 
 從暫存表推導 Kepware 建點所需欄位（channel/device/tag_groups/address，預覽、不寫入）。
+OPC、OPC-UA、IGS 的感測器地址為 `ns=2;s=Channel.Device.Groups.I/O ADDRESS`。Groups 空白時省略該段，已含完整相同路徑時不重複加前綴。IFIX-OPC 暫沿用 IFIX 的原始 I/O 地址。已儲存的 Channel、Device、Groups 覆寫會套用到建點、Job 及 Scale。
 會比對 Gateway 的結構快取（`kepware_structure`，需先呼叫
 `POST /api/kw/gateways/{id}/sync` 同步過）並回傳每筆的 `validation` 狀態：**帶 `gateway_id`** → 每一筆都對該台驗證；
 **沒帶（自動模式）** → 每一筆對「它自己 `route.gateway_id` 所屬那台」驗證，無法判斷所屬 Gateway 的列（`route.gateway_id` 為 `null`）**沒有** `validation` 欄位。  
@@ -1024,7 +1026,7 @@ curl -X POST http://localhost:9000/api/tasks/$TASK_ID/cancel -H "Authorization: 
       "node_name": "K8CHS",
       "driver_type": "OPC",
       "address": "",
-      "tabname": "",
+      "tabname": "CIM_K8_CHS",
       "zone": "A",
       "bu": "CIM",
       "site": "K8",
@@ -1033,13 +1035,26 @@ curl -X POST http://localhost:9000/api/tasks/$TASK_ID/cancel -H "Authorization: 
       "owner": "",
       "department": "Facilities",
       "data_type": "float",
-      "scan_group": "",
-      "tag_address": ""
+      "scan_group": "high_freq",
+      "unit": "",
+      "profile_name": "K8CHS-CHS-2F-CHS",
+      "target_table": "A_K8_CHS",
+      "target_source": "suggestion",
+      "tag_address": "ns=2;s=K8CHS.CHS.2F.CHS.K8_2F_CHS_TAG001"
     }
   ],
-  "total": 245
+  "total": 1,
+  "collector_enabled": true,
+  "unmapped_count": 1
 }
 ```
+
+啟用 Collector 時，預覽會批次讀取既有 Job。群組與單位依序採用 CSV、既有 Job，再套用下列規則。
+
+- `scan_group` 預設 `high_freq`，也支援 `low_freq`。
+- `unit` 依 Tag Name 的底線分段查單位對照，較長關鍵字優先。查不到可留空。空白值不會清除既有 Job 的單位。
+- `target_source=mapping` 表示 `profile_name` 命中 `tb_device_profile.name` 且 `description` 有目標表。缺少對照時，若 Zone、Tag 首段與 System 齊全則提供 `suggestion`，否則為 `missing`。兩者都列入 `unmapped_count`，須確認或手動補表名。
+- Job 的 `tag_address` 固定以 `ns=2;s=` 開頭，尾段為完整 Tag Name。正式表的 `address` 保留原始 I/O ADDRESS。
 
 > 注意：實際回傳的欄位名稱是 **`tabname`**（不是 `tablename`；`tablename` 是寫入 PG 正式表
 > `tags` 資料表後、該資料表自己的欄位名稱）；`data_type` 目前固定回傳字串 `"float"`（小寫，
@@ -1067,7 +1082,21 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 
 | 欄位 | 型別 | 說明 |
 |------|------|------|
-| ids | list? | 指定 id；null = 全部 pg_status=pending |
+| ids | list? | 指定暫存 id，null 代表全部 pg_status=pending，空陣列不執行 |
+| collector | object? | 以暫存 id 為鍵，逐列確認 Job 的群組、單位、目標表 |
+
+網頁將預覽的整批資料一次送出，例如
+
+```json
+{
+  "ids": [1],
+  "collector": {
+    "1": {"scan_group": "high_freq", "unit": "KWH", "target_table": "Zone6_K61_PMS"}
+  }
+}
+```
+
+若有 `collector`，必須同時提供非空的 `ids`，兩者與選取範圍內仍待處理的列須一致，否則回 409。已啟用 Collector 時，未提供 `collector` 僅能直接匯入有目標表對照的列。群組無效、目標表空白或建議值尚未確認會在寫入前回 422。未設定 `COLLECTOR_DB_DATABASE` 時，仍可只寫正式表。
 
 **Response 200**
 
@@ -1101,6 +1130,8 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 ---
 
 ### 步驟 5：推導 Scale 設定
+
+網頁作業區在預覽與執行均送出 `enabled_only: true`，只處理啟用 Scale 的列。NO 或空白的列不參與路由、未建點提示、上限計數及任務，也不寫回狀態。YES 缺少範圍值仍會提示錯誤。直接呼叫 API 時此參數預設為 false，保留以下既有行為。
 
 #### POST /api/pg/derive/scale
 
@@ -1193,6 +1224,8 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 ### 步驟 5（執行）：設定 Kepware Scale（背景任務）
 
 #### POST /api/pg/execute/scale
+
+可選布林欄位 `enabled_only` 與預覽相同，設為 true 且無啟用中的待處理列時回 400。
 
 推導欄位 → 依 channel 自動判斷各列該送哪台 Gateway → 呼叫 Kepware API Gateway 設定 Scale，
 成功後更新 `scale_status = done`。
@@ -1655,8 +1688,18 @@ wait_task "$TASK_ID"
 **需要 JWT（admin / operator）**
 
 ```json
-{ "name": "K8CHS-CHS-2F-CHS", "description": "" }
+{ "name": "K61P1PMS-PMS-3F-PMS", "description": "Zone6_K61_PMS" }
 ```
+
+同名會更新。此對照也供 PG 正式表的 `tablename` 使用。Step 4 手動填寫只影響當次 Job。
+
+### GET /api/pg/ref/units
+
+登入後可讀取單位對照。回傳陣列，元素包含 `id`、`keyword`、`unit`，依關鍵字長度遞減及 id 遞增排序。
+
+### POST /api/pg/ref/units
+
+admin 或 operator 可送出 `{"keyword":"KWH","unit":"KWH"}`。關鍵字會轉大寫並去掉首尾底線，同名會更新。成功時回傳 `{"success":true,"id":1}`。
 
 ---
 
@@ -1671,7 +1714,7 @@ wait_task "$TASK_ID"
 }
 ```
 
-**table 可選值**: `location_config` / `ownership_config` / `device_config` / `system_config` / `tb_device_profile`
+**table 可選值**: `location_config` / `ownership_config` / `device_config` / `system_config` / `tb_device_profile` / `collector_unit_map`
 
 ---
 
@@ -1714,7 +1757,7 @@ wait_task "$TASK_ID"
   "total": 500,
   "matched": 450,
   "unmatched": 50,
-  "columns": ["Site", "System", "SCADA Node Name", "Tag Name", "I/O DEVICE", "I/O ADDRESS", "SCALE Enabled", "Raw Low", "Raw High", "Scaled Low", "Scaled High", "Description"],
+  "columns": ["Site", "System", "SCADA Node Name", "Tag Name", "I/O DEVICE", "I/O ADDRESS", "SCALE Enabled", "Raw Low", "Raw High", "Scaled Low", "Scaled High", "Description", "Scan Group", "Unit"],
   "data": [
     {
       "Site": "K8",

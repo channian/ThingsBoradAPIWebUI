@@ -1,6 +1,6 @@
 # 交接文件（Handoff）— Kepware 點位管理系統（KIS）
 
-> 撰寫時間：2026-12-14　｜　對應 commit：`5c66d4f`（分支 `claude/kepware-web-interface-l3WXm`）
+> 第二台 Gateway 回報後的修正分支為 `fix/kepware-collector-import`，從 `claude/kepware-web-interface-l3WXm` 的 `7a429b0` 分出。
 > 給接手的模型／工程師：**先讀完「一、先做這些」與「七、必須遵守的工作方式」再動手。**
 > 本文件描述「現在的真實狀態」；專案的程式結構與規則在 `CLAUDE.md`，歷史決策在 `docs/PLAN_optimization_roadmap.md`。
 
@@ -8,7 +8,7 @@
 
 ## 一、先做這些（15 分鐘內）
 
-1. **確認 Git 狀態**：只在分支 `claude/kepware-web-interface-l3WXm` 開發、提交、推送（它同時是 GitHub 預設分支）。**不要推到其他分支，使用者沒要求就不要開 PR。**
+1. **確認 Git 狀態**。本次使用者指定另開分支更新，修改集中於 `fix/kepware-collector-import`。預設分支為 `claude/kepware-web-interface-l3WXm`。使用者沒要求就不要開 PR。
 2. **重建測試環境**（容器重建後 `.venv`、資料庫、測試角色都不會保留，已實際驗證下列步驟可得到綠燈基線）：
    ```bash
    cd /home/user/ThingsBoradAPIWebUI
@@ -16,7 +16,7 @@
    pg_ctlcluster 16 main start                     # 容器重啟後 PostgreSQL 一定是停的
    su postgres -c "psql -c \"CREATE ROLE kis_test LOGIN CREATEDB PASSWORD 'kis_test_pw'\""
    su postgres -c "psql -c \"CREATE DATABASE kis_test OWNER kis_test\""
-   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望：664 passed（約 2 分鐘）
+   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 675 passed
    ```
 3. **⚠️ 看到「N skipped」就代表資料庫沒起來、DB 測試沒有真的跑**（我在這次工作中因此被騙過好幾次）。`pg_isready` 不通就先起資料庫，再重跑，**不要拿 skipped 當驗證**。
 4. 讀：`CLAUDE.md`（架構、導出規則、所有機制的「為什麼」）→ 本文件 → `docs/PLAN_optimization_roadmap.md` 的 **§八、§九 與最後的「狀態總覽」**。
@@ -32,7 +32,7 @@
 六步驟匯入流程：CSV 上傳 → 暫存 → Kepware 建點 → PG 正式表（+Collector DB）→ Kepware Scale → Collector Reload，另有批次刪除、查詢、IO Mapping。
 （專案曾是 ThingsBoard+Kepware 混合，已改純 Kepware，部分識別字仍帶 `tb_` 前綴，見 CLAUDE.md 的 glossary，**不是 bug**。）
 
-規模：`app/main.py` 3108 行、`app/pg_client.py` 1643 行、`static/js/app.js` 1419 行、`static/index.html` 1432 行；23 個測試檔（另有 4 個輔助模組：`conftest.py`、`fake_kepware.py`、`exec_helpers.py`、`ast_utils.py`）、664 項測試。
+第二台 Gateway 回報後的版本共有 27 個測試檔，675 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
 
 ---
 
@@ -56,10 +56,11 @@
 
 ---
 
-## 四、已用「真實 Gateway」確認的事實（使用者在網頁 API 工具實測，貼回 JSON）
+## 四、已用真實 Gateway 確認的事實
 
 > 沙盒裡**沒有真的 Kepware**，所有自動測試都用 `tests/fake_kepware.py`。下列是目前**唯一**經真實環境確認過的行為；其他都只經假 Kepware 驗證。
 
+- **第二台 Kepware Gateway** 已由使用者在現場完成建點。此次回報未指定使用自動路由或手選 Gateway，也尚未確認排隊、跨台並行、取消與分台進度。
 - **讀取單一 Tag**：`GET /api/config/channels/{ch}/devices/{dev}/tags/{tag}?tag_group=…`，回應是 `{"success","message","data":{…}}` 外殼；資料型態在 `data["servermain.TAG_DATA_TYPE"]`（數字）。**`servermain.TAG_SCALING_SCALED_DATA_TYPE` 是縮放輸出型態，是不同欄位，絕不可混用。** 沒調整 Scale 時它的 Kepware 預設值是 9(Double)。
 - **更新 Tag**：`PUT /api/config/tags`。**只送 `data_type`（加 channel/device/tag_name[/tag_group]）是部分更新**——描述、掃描週期、位址、讀寫權限、Scale 都不受影響（測試點與已設 Scale 的正式點都確認）。
 - **`PROJECT_ID` 是專案層欄位，每次修改專案就換一個值**，不是 Tag 屬性。`diff_tag_payloads` 用 `IGNORED_KEYS` 忽略它（否則斷路器第一筆就誤判中止——這是使用者實測才揪出的錯誤）。
@@ -73,8 +74,34 @@
 
 ## 五、待辦與未決事項（**每一項都要先問使用者，不要自行決定**）
 
-### A. 最重要：上線前的真實環境驗證（使用者尚未做）
-**自動路由、排隊、取消、前端新畫面至今都只用假 Kepware 驗證過，使用者還沒在真實環境用過我們的程式**（他只用網頁 API 工具測過 Gateway 本身）。第二台 Gateway 上線時請協助使用者逐項確認：
+### A. 第二台 Gateway 建點成功後的現場回報
+
+| 項目 | 現場觀察與待核對事項 |
+|---|---|
+| 暫存表 | 已修正換篩選條件後沿用舊頁碼的問題，並忽略較舊的查詢回應。Chromium 用模擬 API 從 86 筆第 2 頁切到建點 pending，確認 36 筆明細可見。 |
+| Job API Reload | 確認在第 6 步 Reload Collector 失敗，當時的 HTTP 狀態與錯誤內容未留存。失敗日誌後續再討論。目前無法判定和地址問題是否相關。 |
+| 建點與 Collector 地址 | 已依下方範例分開。OPC、OPC-UA、IGS 共用前綴規則。IFIX-OPC 暫歸入 IFIX，建點用原始 I/O 地址，仍待現場範例確認。 |
+| Scale | 網頁 Step 5 推導與執行都帶 `enabled_only=true`，NO 不進作業區，暫存狀態保持原樣。 |
+
+**使用者提供的 OPC 驗收範例（SCALE Enabled = NO）**
+
+Channel 取 SCADA Node Name `K61P1PMS`，Device 取 System `PMS`，群組為 `3F.PMS`。樓層來自 Tag Name 的第二段，系統以 CSV 的 System 為準。`PMSH` 保留在原始 Tag Name，感測器地址內的 `CUB_PM` 也保留原樣。
+
+| 用途 | 預期值 |
+|---|---|
+| Step 3 建點的 `tag.address` | `ns=2;s=K61P1PMS.PMS.3F.PMS.K61_3F_CUB_PM.NC1_HV_203.KWH_LO` |
+| Step 4 Collector 的 `tags.tag_address` | `ns=2;s=K61P1PMS.PMS.3F.PMS.K61_3F_PMSH_NC1_HV_203_PM_KWH_LO` |
+| Step 4 正式表的 `tags.address`（沿用原始 I/O ADDRESS） | `K61_3F_CUB_PM.NC1_HV_203.KWH_LO` |
+
+**Step 4 Collector Job**
+
+- 群組可逐筆或整批選 `high_freq`（預設）、`low_freq`。單位可留空。CSV 沒填的欄位先沿用既有 Job，因此啟用 Collector 時預覽也需要讀取 Collector DB。
+- 設定頁可維護單位與目標表對照。啟動時補暫存表 `unit` 並首次建立 `collector_unit_map`，預載 KWH、KW、TEMP、RH。Collector 舊表若缺 `unit`，首次寫入時補欄位。
+- Profile 名稱查 `tb_device_profile.description`。查不到立即提示，僅在 Zone、Tag 首段及 System 齊全時提供建議，例 `Zone6_K61_PMS`。確認或手動填表後才送出。沿用舊 API 且未帶 `collector` 確認值時，缺對照回 422。編輯共用 Profile 會影響正式表的表名，Step 4 當次手動填入只影響 Job。
+- 使用者提供的運行中點位 `K61_3F_PMS_NC1_MP108_PM_KWH_LO` 對應 `high_freq`、`KWH`、`Zone6_K61_PMS`。本次以 PostgreSQL 和假 Gateway 驗證，未部署或改寫既有現場點位。
+
+後續雙 Gateway 驗證可依以下步驟進行。
+
 1. 更新程式後**重啟伺服器**（`ensure_schema` 會自動建 `gateway_route_map` 表；注意佇列在記憶體，重啟會遺失執行中/排隊中的任務）。
 2. 設定頁新增兩台 Gateway；**每台都要先按「同步全部 Gateway」**（結構快取是路由依據之一，沒同步時大量點位會顯示「無法判斷」）。
 3. 設定「Gateway 對應表」（棟別優先於園區）。
@@ -98,7 +125,7 @@
 - 取消的競態：取消發生在「建好總摘要之後、標記完成之前」時，端點回 200 但 `summary.cancelled` 為 false。取消也不會中斷進行中的那一次 Kepware HTTP 呼叫。
 - `task.events` 佇列沒人消費，隨 log 無限成長（既有問題）。
 - 推導表沒有分頁：3000 列約 7 秒、上限 10000 列會更慢。
-- 自動模式下，`scale_enabled=false` 的列若 channel 無法判斷，也會被當成 blocked（算失敗、維持 pending）——照規格實作，但可能讓人意外。
+- 直接呼叫 Scale API 且沒有啟用 `enabled_only` 時，若 channel 無法判斷，停用 Scale 的列仍可能被列為 blocked。網頁作業區在路由前已排除這些列。
 - `ensure_schema` 是單一交易：全新資料庫若沒有預先建好 `scada_tag_config`，整批回滾，連使用者表都建不起來（只有 warning）。僅影響「新資料庫」情況。
 - 測試過程中發現（未確認是否影響正式環境）：`PGClient.upsert_location` 在測試庫會失敗（找不到 `uq_location` 約束）、`upsert_ownership` 也會失敗（`ownership_config` 沒有 `data_owner` 欄）。
 - FastAPI `on_event` 已棄用；`_cleanup_stop` 從不清除（正式環境無害）。
@@ -143,7 +170,7 @@ P1-4 前端 `_apiFetch` 統一（目前用 monkey-patch `window.fetch`）、P2-2
 ## 八、驗證能力與限制
 
 **可以做的**
-- `pytest`（664 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
+- `pytest`（675 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
 - **真實瀏覽器驗證**：沙盒預裝 Chromium（`/opt/pw-browsers/chromium`，**不要執行 `playwright install`**）。做法：另建一個 venv 安裝 playwright（不要動專案的 `.venv`）、在同一個行程內用 uvicorn 啟動 `app.main:app`、把 `KepwareGatewayClient` 換成 `make_fake_kepware_client({URL: state})`、測試庫**只能用 `kis_pytest_ui`**（用完刪除）。
 
 **已經不在了（容器重建時遺失，因為當時放在暫存區、沒進 repo）**
@@ -167,4 +194,4 @@ P1-4 前端 `_apiFetch` 統一（目前用 monkey-patch `window.fetch`）、P2-2
 
 使用者的節奏：他在自己的環境測（網頁 API 工具或網頁介面），把原始 JSON／畫面結果貼回來，你據此修正。他的回報有時會有筆誤（例如曾把「Scale 輸出型態預設 9」說成「點位資料型態是 0」，**貼的 JSON 與文字矛盾時，先指出矛盾並請他釐清，不要猜**）。他的測試點 `K6A_3F_FMCS_TEST01` 是用完即丟的測試點（資料型態/Scale/描述已被他改過）。
 
-建議的第一個問題：「第二台 Gateway 的上線驗證（五之 A）你要我協助哪一步？還是想先處理其他待辦？」
+第二台 Gateway 建點已確認，接續追蹤第五節 A 的現場問題。

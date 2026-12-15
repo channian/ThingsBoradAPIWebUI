@@ -83,6 +83,18 @@ class PGClient:
                     name VARCHAR(255) NOT NULL UNIQUE,
                     description TEXT
                 );
+                DO $$
+                BEGIN
+                    IF to_regclass('collector_unit_map') IS NULL THEN
+                        CREATE TABLE collector_unit_map (
+                            id SERIAL PRIMARY KEY,
+                            keyword VARCHAR(100) NOT NULL UNIQUE,
+                            unit VARCHAR(100) NOT NULL
+                        );
+                        INSERT INTO collector_unit_map (keyword, unit) VALUES
+                            ('KWH', 'KWH'), ('KW', 'kW'), ('TEMP', '°C'), ('RH', '%');
+                    END IF;
+                END $$;
                 CREATE TABLE IF NOT EXISTS kepitsimple_user (
                     id SERIAL PRIMARY KEY,
                     username VARCHAR(100) NOT NULL UNIQUE,
@@ -145,6 +157,10 @@ class PGClient:
             cur.execute("""
                 DO $$
                 BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                                   WHERE table_name = 'scada_tag_config' AND column_name = 'unit') THEN
+                        ALTER TABLE scada_tag_config ADD COLUMN unit VARCHAR(100) DEFAULT '';
+                    END IF;
                     IF NOT EXISTS (
                         SELECT 1 FROM information_schema.columns
                         WHERE table_name = 'scada_tag_config'
@@ -245,6 +261,7 @@ class PGClient:
                     (_row_get_ci(row, "data_owner", "DataOwner") or ""),
                     (_row_get_ci(row, "device_profile", "device_profile") or ""),
                     (_row_get_ci(row, "scan_group", "Scan Group") or ""),
+                    (_row_get_ci(row, "unit", "單位") or ""),
                 )
                 clean_data.append(data_tuple)
             except Exception as e:
@@ -262,7 +279,7 @@ class PGClient:
                          io_device, io_address, scale_enabled,
                          raw_low, raw_high, scaled_low, scaled_high,
                          description, project_name, data_owner, device_profile,
-                         scan_group)
+                         scan_group, unit)
                         VALUES %s
                         ON CONFLICT (tag_name) DO NOTHING
                         RETURNING id;
@@ -525,11 +542,27 @@ class PGClient:
                 )
                 return cur.fetchone()[0]
 
+    def get_unit_mappings(self) -> list:
+        """較長的組合關鍵字優先，等長時依建立順序。"""
+        with self._get_conn() as conn:
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute("SELECT id, keyword, unit FROM collector_unit_map ORDER BY length(keyword) DESC, id")
+                return [dict(r) for r in cur.fetchall()]
+
+    def upsert_unit_mapping(self, keyword: str, unit: str) -> int:
+        with self._get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO collector_unit_map (keyword, unit) VALUES (%s, %s)
+                    ON CONFLICT (keyword) DO UPDATE SET unit = EXCLUDED.unit RETURNING id
+                """, (keyword, unit))
+                return cur.fetchone()[0]
+
     def delete_ref_row(self, table: str, row_id: int) -> bool:
         """刪除參照表的一筆資料"""
         allowed = {
             "location_config", "ownership_config",
-            "device_config", "system_config", "tb_device_profile",
+            "device_config", "system_config", "tb_device_profile", "collector_unit_map",
         }
         if table not in allowed:
             raise ValueError(f"不允許操作的表: {table}")
@@ -1178,7 +1211,14 @@ class PGClient:
                     target_table VARCHAR(255),
                     created_at TIMESTAMP DEFAULT NOW(),
                     updated_at TIMESTAMP DEFAULT NOW()
-                )
+                );
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'tags'::regclass
+                                   AND attname = 'unit' AND NOT attisdropped) THEN
+                        ALTER TABLE tags ADD COLUMN unit VARCHAR(100) DEFAULT '';
+                    END IF;
+                END $$;
             """)
 
     def import_collector_tags(self, rows: list) -> dict:
@@ -1212,6 +1252,9 @@ class PGClient:
                     tagname = row.get("tagname", "")
                     if not tagname:
                         continue
+                    if not row.get("tag_address"):
+                        errors.append({"tagname": tagname, "reason": "缺少 Channel 或 Device，無法組成 Collector 讀取位址"})
+                        continue
                     # 逐筆包 SAVEPOINT：PostgreSQL 同一 transaction 內一筆爆錯後，
                     # 若不回滾到 SAVEPOINT，後續所有指令都會收到
                     # "current transaction is aborted" 連環失敗，因此每筆獨立 SAVEPOINT，
@@ -1220,12 +1263,13 @@ class PGClient:
                         cur.execute("SAVEPOINT row_sp")
                         cur.execute("""
                             INSERT INTO tags
-                            (tagname, tag_address, scan_group, description,
+                            (tagname, tag_address, scan_group, unit, description,
                              enable, target_table)
-                            VALUES (%s, %s, %s, %s, %s, %s)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s)
                             ON CONFLICT (tagname) DO UPDATE SET
                                 tag_address = EXCLUDED.tag_address,
                                 scan_group = EXCLUDED.scan_group,
+                                unit = COALESCE(NULLIF(EXCLUDED.unit, ''), tags.unit),
                                 description = EXCLUDED.description,
                                 enable = EXCLUDED.enable,
                                 target_table = EXCLUDED.target_table,
@@ -1233,7 +1277,8 @@ class PGClient:
                         """, (
                             tagname,
                             row.get("tag_address", ""),
-                            row.get("scan_group", ""),
+                            row.get("scan_group") or "high_freq",
+                            row.get("unit") or "",
                             row.get("description", ""),
                             _conv_enable(row.get("enable", True)),
                             row.get("target_table", ""),
@@ -1267,14 +1312,14 @@ class PGClient:
             if not base:
                 continue
             # 覆寫優先：使用者在 UI 手動設定的值優先於推導值
-            channel_name = row.get("kw_channel") or base["channel_name"]
-            device_name = row.get("kw_device") or base["device_name"]
-            kw_tg = row.get("kw_tag_groups")
-            tag_groups = kw_tg if kw_tg is not None else base["tag_groups"]
+            channel_name, device_name, tag_groups = _kw_path(row, base)
+            address = base["io_address"]
+            if address and base["driver_type"].upper() in ("OPC", "OPC_UA"):
+                address = _opc_address(channel_name, device_name, tag_groups, address, sensor=True)
             overridden = bool(
                 (row.get("kw_channel") and row["kw_channel"] != base["channel_name"])
                 or (row.get("kw_device") and row["kw_device"] != base["device_name"])
-                or (kw_tg is not None and kw_tg != base["tag_groups"])
+                or tag_groups != base["tag_groups"]
                 or (row.get("kw_data_type") is not None)
             )
             results.append({
@@ -1284,7 +1329,7 @@ class PGClient:
                 "channel_name": channel_name,
                 "device_name": device_name,
                 "tag_groups": tag_groups,
-                "address": base["address"],
+                "address": address,
                 "description": row.get("description", ""),
                 "driver_type": base["driver_type"],
                 "profile_exists": base["profile_exists"],
@@ -1370,13 +1415,28 @@ class PGClient:
                 )
                 return cur.rowcount > 0
 
+    def _existing_collector_settings(self, names: list) -> dict:
+        """一次讀取既有 Job 的群組和單位，預覽不修改 Collector schema。"""
+        if not names or not os.getenv("COLLECTOR_DB_DATABASE", "").strip():
+            return {}
+        with self._get_collector_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('tags')")
+            if cur.fetchone()[0] is None:
+                return {}
+            # 舊表可能尚未有 unit，第一次執行寫入時才會補欄位。
+            cur.execute("""
+                SELECT tagname, scan_group, to_jsonb(t)->>'unit'
+                FROM tags t WHERE tagname = ANY(%s)
+            """, (names,))
+            return {name: (group, unit) for name, group, unit in cur.fetchall()}
+
     def derive_pg_fields(self, staging_rows: list) -> list:
         """推導 PG 正式表欄位"""
         devices, profiles, locations = self._load_derive_caches()
         ownerships = self.get_ownerships()
-        owner_dept = {}
-        for o in ownerships:
-            owner_dept[o["data_owner"]] = o["department"]
+        owner_dept = {o.get("data_owner") or o.get("owner"): o["department"] for o in ownerships}
+        units = self.get_unit_mappings()
+        previous = self._existing_collector_settings([r.get("tag_name") for r in staging_rows])
 
         results = []
         for row in staging_rows:
@@ -1387,12 +1447,25 @@ class PGClient:
             site = row.get("site", "")
             data_owner = row.get("data_owner", "")
             department = owner_dept.get(data_owner, "")
+            channel, device, group = _kw_path(row, base)
+            # Job 讀的是 Kepware 上的 Tag，與現場驅動程式的來源地址分開。
+            job_address = _opc_address(channel, device, group, base["tag_name"])
 
             matched_loc = base["matched_loc"]
             bu = matched_loc["bu"] if matched_loc else ""
             zone = matched_loc["zone"] if matched_loc else ""
 
-            tabname = base["tabname"]
+            # PG 正式表沿用舊規則。Collector 以 Profile 對照為準，未命中時只建議 Zone 表名。
+            mapped = (base["tabname"] or "").strip()
+            parts = (zone, base["site_prefix"], base["system"])
+            suggested = "_".join(parts) if all(parts) else ""
+            tag_key = "_" + base["tag_name"].upper() + "_"
+            prev_group, prev_unit = previous.get(base["tag_name"], ("", ""))
+            scan_group = (row.get("scan_group") or "").strip() or (prev_group or "").strip()
+            unit = (row.get("unit") or "").strip() or (prev_unit or "").strip()
+            if not unit:
+                unit = next((m["unit"] for m in units if f"_{m['keyword']}_" in tag_key), "")
+            tabname = mapped
             if not tabname:
                 if base["driver_type"].upper() == "IFIX":
                     tabname = f"{zone}_{base['site_prefix']}_{base['system']}" if zone else ""
@@ -1415,8 +1488,12 @@ class PGClient:
                 "owner": data_owner,
                 "department": department,
                 "data_type": "float",
-                "scan_group": row.get("scan_group", ""),
-                "tag_address": base["address"],
+                "scan_group": scan_group.lower() or "high_freq",
+                "unit": unit,
+                "profile_name": base["tb_type"],
+                "target_table": mapped or suggested,
+                "target_source": "mapping" if mapped else ("suggestion" if suggested else "missing"),
+                "tag_address": job_address,
             })
         return results
 
@@ -1430,10 +1507,7 @@ class PGClient:
                 continue
 
             # 覆寫優先：與 derive_kw_fields 一致，確保 Step 3 建點路徑與 Step 5 Scale 路徑相同
-            channel_name = row.get("kw_channel") or base["channel_name"]
-            device_name = row.get("kw_device") or base["device_name"]
-            kw_tg = row.get("kw_tag_groups")
-            tag_groups = kw_tg if kw_tg is not None else base["tag_groups"]
+            channel_name, device_name, tag_groups = _kw_path(row, base)
 
             full_tag_name = (f"{tag_groups}.{base['tag_name']}"
                              if tag_groups else base["tag_name"])
@@ -1491,10 +1565,35 @@ class PGClient:
 
 # ── 工具函式 ──────────────────────────────────────────
 
+def _kw_path(row: dict, base: dict) -> tuple:
+    """建點、Collector 和 Scale 共用覆寫規則。空字串表示 Device 根目錄。"""
+    group = row.get("kw_tag_groups")
+    return (row.get("kw_channel") or base["channel_name"],
+            row.get("kw_device") or base["device_name"],
+            group if group is not None else base["tag_groups"])
+
+
+def _opc_address(channel, device, group, leaf, *, sensor=False):
+    """共用 Kepware 路徑，尾段由呼叫端指定感測器地址或 Tag 名稱。"""
+    if not channel or not device or not leaf:
+        return ""
+    path = f"{channel}.{device}."
+    if group:
+        path += f"{group}."
+    if sensor:
+        if leaf.startswith("ns=2;s="):
+            leaf = leaf[len("ns=2;s="):]
+        if leaf.startswith(path):
+            return "ns=2;s=" + leaf
+        if not leaf:
+            return ""
+    return f"ns=2;s={path}{leaf}"
+
+
 def _derive_base_fields(row: dict, devices_cache: dict,
                         profiles_cache: dict, locations: list) -> dict:
     """共用推導邏輯，回傳 site_prefix/floor/system/driver_type/nodename/
-    tb_type/channel_name/device_name/tag_groups/address/profile_exists/tabname/matched_loc，
+    tb_type/channel_name/device_name/tag_groups/io_address/profile_exists/tabname/matched_loc，
     以及供 Gateway 路由用的 site（strip 後的暫存列 site）/ zone（location_config 比對結果，缺值為空字串）。
     若 tag_name 為空回傳 None。
     """
@@ -1540,12 +1639,6 @@ def _derive_base_fields(row: dict, devices_cache: dict,
     device_name = tp[1] if len(tp) > 1 else ""
     tag_groups = ".".join(tp[2:]) if len(tp) > 2 else ""
 
-    io_address = row.get("io_address", "")
-    if driver_type.upper() in ("OPC", "OPC_UA"):
-        address = f"ns=2;s={io_address}" if io_address else ""
-    else:
-        address = io_address
-
     profile_exists = tb_type in profiles_cache
     tabname = profiles_cache.get(tb_type, {}).get("description", "")
 
@@ -1560,8 +1653,7 @@ def _derive_base_fields(row: dict, devices_cache: dict,
         "channel_name": channel_name,
         "device_name": device_name,
         "tag_groups": tag_groups,
-        "address": address,
-        "io_address": io_address,
+        "io_address": row.get("io_address") or "",
         "profile_exists": profile_exists,
         "tabname": tabname,
         "matched_loc": matched_loc,
@@ -1574,10 +1666,16 @@ def _resolve_driver_type(io_device: str, devices_cache: dict) -> str:
     """解析 driver_type：先查 device_config 表，查不到就用 io_device 值本身判斷"""
     device_info = devices_cache.get(io_device, {})
     driver_type = device_info.get("driver_type", "")
+    val = (driver_type or io_device or "").strip().upper().replace("-", "_")
+    if val in ("IFIX_OPC", "IFIX"):
+        return "IFIX"
+    if val in ("OPC_UA", "OPCUA"):
+        return "OPC_UA"
+    if val in ("OPC", "IGS"):
+        return "OPC"
     if driver_type:
         return driver_type
-    # Fallback: 直接用 io_device 值判斷
-    val = io_device.upper()
+    # 未設定對照時，仍支援帶有設備編號的名稱。
     if "OPC_UA" in val or "OPCUA" in val:
         return "OPC_UA"
     if "OPC" in val or "IGS" in val:

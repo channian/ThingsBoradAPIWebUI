@@ -83,6 +83,7 @@ upload_id
 | `data_owner` | `data_owner` / `DataOwner` | strip |
 | `device_profile` | `device_profile` | strip |
 | `scan_group` | `scan_group` / `Scan Group` | strip |
+| `unit` | `unit` / `單位` | strip |
 
 > 2026-07 修正前此處為**大小寫敏感的精確比對**，表頭變體（如 `I/O Address`）會被靜默對成空字串——這是 address 空白髒資料事故的第一因。
 
@@ -121,7 +122,7 @@ upload_id
 | `matched_loc` | `location_config` 中第一個 `site` 等於本列 `site` 者 → 提供 `zone`、`bu` |
 | **`tb_type`**（= Kepware DeviceProfile） | ① CSV `device_profile` 有值就用 → ② `driver_type` 為 IFIX：`{nodename}-{zone}-{site_prefix}-{system}` → ③ 其他：`{nodename}-{system}-{floor}-{system}` |
 | `channel_name` / `device_name` / `tag_groups` | `tb_type.split("-")` → `tp[0]` / `tp[1]` / `".".join(tp[2:])` |
-| `address` | `driver_type` 為 `OPC`/`OPC_UA` 且 `io_address` 非空 → `ns=2;s={io_address}`；否則 `io_address` 原值 |
+| 建點 `address` | OPC、OPC-UA、IGS 使用 `ns=2;s={channel}.{device}.{tag_groups}.{io_address}`，略過空群組。IFIX-OPC 暫按 IFIX 處理，使用原始感測器地址，待現場核對。 |
 | `profile_exists` | `tb_type` 是否存在於 `tb_device_profile` |
 | `tabname` | 該 profile 的 `description` |
 
@@ -222,8 +223,8 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 | `owner` | 暫存表 `data_owner` |
 | `department` | 用 `data_owner` 查 `ownership_config` |
 | `data_type` | **固定字串 `"float"`** |
-| `scan_group` | 暫存表 `scan_group`（**僅給 Collector 用**） |
-| **`tag_address`** | **`base.address`**（帶 `ns=2;s=` 前綴，**僅給 Collector 用**） |
+
+若啟用 Collector，Step 4 另預覽 Job 地址、群組、單位和目標表。目標表查無對照會立即提醒。送出前須確認建議值或手動填寫。空白目標表、無效群組和未確認的建議都會在寫入正式表前被擋下。
 
 ### 4-2. 寫正式表 `import_formal`（`pg_client.py:811`）
 
@@ -240,10 +241,12 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 | Collector 欄位 | 來源 |
 |---------------|------|
 | `tagname` | 同正式表 |
-| `tag_address` | **`base.address`（帶 `ns=2;s=` 前綴）** |
-| `scan_group` / `description` | 暫存表對應欄位 |
+| `tag_address` | `ns=2;s={channel}.{device}.{tag_groups}.{tag_name}`，套用已儲存的建點路徑覆寫，略過空群組 |
+| `scan_group` | 手動選擇 → CSV → 既有 Job → 預設 `high_freq`。另可選 `low_freq` |
+| `unit` | 手動填寫 → CSV → 既有 Job → `collector_unit_map` 的 Tag 關鍵字對照。未命中可留空 |
+| `description` | 暫存表描述 |
 | `enable` | 固定 `True`，但**依 `information_schema` 查到的實際欄位型別轉換**（`smallint` → `1`/`0`；`boolean` → 原樣） |
-| `target_table` | `tabname` |
+| `target_table` | 優先使用 `tb_device_profile.description`，未命中時僅建議 `{zone}_{site_prefix}_{system}`。使用者可調整，當次手動填入不影響正式表的 `tablename` |
 
 - `INSERT ... ON CONFLICT (tagname) DO UPDATE`
 - **逐筆 SAVEPOINT**：單筆失敗只回滾該筆，不會造成 `current transaction is aborted` 連環失敗
@@ -266,6 +269,8 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 ## ⑤ Kepware Scale `POST /api/pg/execute/scale`（`main.py:1774`）· **背景任務**
 
 ### 5-1. 推導 `derive_scale_fields`（`pg_client.py:1213`）
+
+網頁預覽和執行均帶 `enabled_only=true`，在推導與路由前排除未啟用的點。這些點在暫存表的狀態保持原樣。直接呼叫 API 時，省略該參數仍沿用既有 skip 流程。
 
 | 欄位 | 規則 |
 |------|------|
@@ -355,7 +360,7 @@ Kepware API Gateway 端限速為**滑動視窗 60 次/分鐘**（per `IP + 帳�
 
 | 項目 | 說明 |
 |------|------|
-| **`address` 前綴在三處刻意不同**<br>`pg_client.py:1198` / `1209` | 正式表 `tags.address` 存**原始** `io_address`（**不帶**前綴）；Kepware 建點與 Collector 的 `tag_address` 存**帶 `ns=2;s=` 前綴**的版本。<br>**原因（2026-07-20 使用者確認）**：Kepware 建點與 OPC UA job 輪詢都需要前綴才能正確定址，而正式表作為資料清單不需要（也不應該）帶協定前綴。此為刻意區分，非 bug。 |
+| 三處地址 | 正式表存原始 I/O ADDRESS。OPC 建點和 Job 共用前綴與 Kepware 路徑，分別以 I/O ADDRESS 和 Tag Name 結尾。見 [K61 範例](HANDOFF.md)。 |
 
 ---
 

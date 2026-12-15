@@ -196,18 +196,19 @@
                         </div>
                         <div class="filter-bar">
                             <label>建點狀態</label>
-                            <select class="select" v-model="staging.filterTb" @change="loadStaging">
+                            <select class="select" v-model="staging.filterTb">
                                 <option value="">全部</option><option value="pending">pending</option><option value="done">done</option><option value="skip">skip</option>
                             </select>
                             <label>PG 狀態</label>
-                            <select class="select" v-model="staging.filterPg" @change="loadStaging">
+                            <select class="select" v-model="staging.filterPg">
                                 <option value="">全部</option><option value="pending">pending</option><option value="done">done</option><option value="skip">skip</option>
                             </select>
                             <label>Scale 狀態</label>
-                            <select class="select" v-model="staging.filterScale" @change="loadStaging">
+                            <select class="select" v-model="staging.filterScale">
                                 <option value="">全部</option><option value="pending">pending</option><option value="done">done</option><option value="skip">skip</option>
                             </select>
-                            <span style="color:var(--ink-3);font-size:13px">共 {{ staging.total }} 筆</span>
+                            <span v-if="staging.error" role="alert" style="color:var(--err)">{{ staging.error }}</span>
+                            <span v-else style="color:var(--ink-3);font-size:13px">共 {{ staging.total }} 筆</span>
                         </div>
                         <div class="tbl-wrap">
                             <table>
@@ -403,19 +404,55 @@
                             PG 正式表 + Collector 寫入
                         </div></div>
                         <div style="display:flex;gap:8px;margin-bottom:12px">
-                            <button class="btn btn-outline" @click="derivePg" :disabled="pgDerive.loading">
+                            <button class="btn btn-outline" @click="derivePg()" :disabled="pgDerive.loading || pgDerive.executing">
                                 {{ pgDerive.loading ? '推導中…' : '推導 PG 欄位' }}
                             </button>
-                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || !pgDerive.data.length">
+                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || pgDerive.loading || !pgDerive.data.length || pgInvalid">
                                 {{ pgDerive.executing ? '寫入中…' : '執行寫入' }}
                             </button>
                         </div>
+                        <template v-if="pgDerive.data.length && pgDerive.collector">
+                            <div v-if="pgUnmapped" class="banner warn" role="alert">
+                                {{ pgUnmapped }} 筆找不到目標表對照。請核對 Zone 建議值或補填表名，也可到「設定 → 目標表對照」補上後重新推導。
+                            </div>
+                            <div v-if="pgInvalid" class="banner err" role="alert">請先補齊目標表、選擇有效的訂閱群組，並確認每筆都有 Job 地址。</div>
+                            <div class="filter-bar">
+                                <label for="batch-scan">全部 {{ pgDerive.data.length }} 筆</label>
+                                <select class="select" id="batch-scan" v-model="pgDerive.batchGroup" :disabled="pgDerive.executing">
+                                    <option value="">選取訂閱群組</option>
+                                    <option v-for="g in scanGroups" :key="g">{{ g }}</option>
+                                </select>
+                                <button class="btn btn-outline btn-sm" @click="applyScanGroup" :disabled="!pgDerive.batchGroup || pgDerive.executing">套用至全部</button>
+                                <span>單位可留空。重新推導會重設本次編輯。</span>
+                            </div>
+                        </template>
                         <div v-if="pgDerive.data.length" class="tbl-wrap">
                             <table>
-                                <thead><tr><th>tagname</th><th>node_name</th><th>driver</th><th>zone</th><th>bu</th><th>site</th><th>floor</th><th>system</th><th>owner</th></tr></thead>
+                                <thead><tr><th>Tag Name</th>
+                                    <template v-if="pgDerive.collector"><th>目標表</th><th>訂閱群組</th><th>單位</th><th>Job 地址</th></template>
+                                    <th>node_name</th><th>driver</th><th>zone</th><th>bu</th><th>site</th><th>floor</th><th>system</th><th>owner</th></tr></thead>
                                 <tbody>
                                     <tr v-for="r in pgDerive.data" :key="r.id">
-                                        <td class="td-mono">{{ r.tagname }}</td><td>{{ r.node_name }}</td><td>{{ r.driver_type }}</td>
+                                        <td class="td-mono">{{ r.tagname }}</td>
+                                        <template v-if="pgDerive.collector">
+                                            <td class="ed-cell" style="min-width:215px">
+                                                <input class="input" aria-label="目標表" v-model="r.target_table" maxlength="255" :disabled="pgDerive.executing" placeholder="請填入目標表">
+                                                <div style="margin-top:4px">
+                                                    <span class="pill" :class="!r.target_table.trim() ? 'pill-err' : r.target_source === 'mapping' && r.target_table === r.initialTarget ? 'pill-ok' : 'pill-warn'">
+                                                        {{ !r.target_table.trim() ? '缺少表名' : r.target_table !== r.initialTarget ? '手動填入' : r.target_source === 'mapping' ? '已對照' : '未對照，請確認' }}
+                                                    </span> {{ r.profile_name }}
+                                                </div>
+                                            </td>
+                                            <td class="ed-cell" style="min-width:140px">
+                                                <select class="select" aria-label="訂閱群組" v-model="r.scan_group" :disabled="pgDerive.executing">
+                                                    <option v-if="!scanGroups.includes(r.scan_group)" :value="r.scan_group" disabled>無效群組</option>
+                                                    <option v-for="g in scanGroups" :key="g">{{ g }}</option>
+                                                </select>
+                                            </td>
+                                            <td class="ed-cell" style="min-width:96px"><input class="input" aria-label="單位" maxlength="100" v-model="r.unit" :disabled="pgDerive.executing"></td>
+                                            <td class="td-mono" style="min-width:230px;white-space:normal;overflow-wrap:anywhere">{{ r.tag_address || '缺少 Channel 或 Device' }}</td>
+                                        </template>
+                                        <td>{{ r.node_name }}</td><td>{{ r.driver_type }}</td>
                                         <td>{{ r.zone }}</td><td>{{ r.bu }}</td><td>{{ r.site }}</td>
                                         <td>{{ r.floor }}</td><td>{{ r.system }}</td><td>{{ r.owner }}</td>
                                     </tr>
@@ -423,8 +460,9 @@
                             </table>
                         </div>
                         <div v-if="pgDerive.result" style="margin-top:12px;padding:10px;border-radius:8px"
-                             :style="{ background: (pgDerive.result.errors?.length || pgDerive.result.collector_errors?.length) ? 'var(--err-soft)' : 'var(--ok-soft)' }">
-                            寫入完成：新增 {{ pgDerive.result.inserted }} 筆
+                             :style="{ background: (pgDerive.result.failed || pgDerive.result.errors?.length || pgDerive.result.collector_errors?.length) ? 'var(--err-soft)' : 'var(--ok-soft)' }">
+                            <span v-if="pgDerive.result.failed">寫入失敗</span>
+                            <span v-else>正式表寫入 {{ pgDerive.result.inserted }} 筆</span>
                             <template v-if="pgDerive.result.collector_inserted !== undefined">，Collector {{ pgDerive.result.collector_inserted }} 筆</template>
                             <span v-if="pgDerive.result.errors?.length" style="color:var(--err)">，正式表錯誤 {{ pgDerive.result.errors.length }} 筆</span>
                             <span v-if="pgDerive.result.collector_errors?.length" style="color:var(--err)">，Collector 失敗 {{ pgDerive.result.collector_errors.length }} 筆</span>
@@ -1047,13 +1085,19 @@
                             {{ t.label }} ({{ refData[t.key]?.length || 0 }})
                         </button>
                     </div>
+                    <form v-if="canOperate && ['units','tb-profiles'].includes(activeRefTable)" class="filter-bar" style="margin-top:12px" @submit.prevent="saveMapping">
+                        <input class="input" v-model="refForm.key" required :placeholder="activeRefTable === 'units' ? 'Tag 關鍵字，如 KWH' : 'Profile 名稱，如 K61P1PMS-PMS-3F-PMS'">
+                        <input class="input" v-model="refForm.value" required :placeholder="activeRefTable === 'units' ? '單位，如 KWH' : '目標表，如 Zone6_K61_PMS'">
+                        <button class="btn btn-primary btn-sm" type="submit">儲存對照</button>
+                        <span>相同名稱會更新原對照。修改後請回到 PG Import 重新推導。</span>
+                    </form>
                     <div v-if="activeRefTable" class="tbl-wrap" style="margin-top:12px">
                         <table>
                             <thead><tr><th v-for="col in refTableCols[activeRefTable]" :key="col">{{ col }}</th><th>操作</th></tr></thead>
                             <tbody>
                                 <tr v-for="r in refData[activeRefTable]" :key="r.id">
                                     <td v-for="col in refTableCols[activeRefTable]" :key="col">{{ r[col] }}</td>
-                                    <td><button class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteRefRow(activeRefTable, r.id)">刪除</button></td>
+                                    <td><button v-if="canOperate" class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteRefRow(activeRefTable, r.id)">刪除</button></td>
                                 </tr>
                             </tbody>
                         </table>

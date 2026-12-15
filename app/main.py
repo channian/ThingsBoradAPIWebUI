@@ -18,7 +18,7 @@ import uuid
 import datetime
 from collections import Counter
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
 # 載入 .env：必須在任何 app.* 模組被匯入之前執行。
 # app.auth 在模組頂層直接計算 SECRET_KEY = os.getenv("JWT_SECRET_KEY", ...)，
@@ -33,7 +33,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.task_manager import TaskManager, _smart_get
 from app.config_manager import ConfigManager
@@ -537,6 +537,21 @@ class RefTbProfileRequest(BaseModel):
     description: Optional[str] = None
 
 
+class UnitMappingRequest(BaseModel):
+    keyword: str = Field(max_length=100)
+    unit: str = Field(max_length=100)
+
+    @field_validator("keyword", "unit")
+    @classmethod
+    def validate_value(cls, value, info):
+        value = value.strip()
+        if info.field_name == "keyword":
+            value = value.strip("_").upper()
+        if not value:
+            raise ValueError("關鍵字與單位不可空白")
+        return value
+
+
 class RefDeleteRequest(BaseModel):
     table: str
     id: int
@@ -563,16 +578,25 @@ class ExecuteKwRequest(BaseModel):
     batch_pause: float = 5.0
 
 
+class CollectorFields(BaseModel):
+    scan_group: Literal["high_freq", "low_freq"]
+    unit: str = Field(max_length=100)
+    target_table: str = Field(max_length=255)
+
+
 class ExecutePgRequest(BaseModel):
-    ids: Optional[list] = None
+    ids: Optional[list[int]] = None
+    collector: Optional[dict[int, CollectorFields]] = None
 
 
 class DeriveScaleRequest(BaseModel):
+    enabled_only: bool = False
     scale_status: Optional[str] = "pending"
     ids: Optional[list] = None
 
 
 class ExecuteScaleRequest(BaseModel):
+    enabled_only: bool = False
     gateway_id: Optional[int] = None
     kw_gw_url: Optional[str] = None
     kw_gw_username: Optional[str] = None
@@ -2570,6 +2594,16 @@ async def pg_add_tb_profile(req: RefTbProfileRequest,
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/pg/ref/units")
+def pg_get_units(user: dict = Depends(get_current_user)):
+    return pg_client.get_unit_mappings()
+
+
+@app.post("/api/pg/ref/units")
+def pg_save_unit(req: UnitMappingRequest, user: dict = Depends(require_role("admin", "operator"))):
+    return {"success": True, "id": pg_client.upsert_unit_mapping(req.keyword, req.unit)}
+
+
 @app.post("/api/pg/ref/delete")
 async def pg_delete_ref(req: RefDeleteRequest,
                         user: dict = Depends(require_role("admin", "operator"))):
@@ -2655,7 +2689,9 @@ async def pg_derive_pg(req: DeriveRequest,
         if req.ids:
             rows = [r for r in rows if r["id"] in req.ids]
         results = pg_client.derive_pg_fields(rows)
-        return {"data": results, "total": len(results)}
+        return {"data": results, "total": len(results),
+                "collector_enabled": bool(os.getenv("COLLECTOR_DB_DATABASE", "").strip()),
+                "unmapped_count": sum(r["target_source"] != "mapping" for r in results)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"推導失敗: {e}")
 
@@ -2719,15 +2755,32 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
         staging = pg_client.get_staging_list(page=0, page_size=None, pg_status="pending")
         rows = staging["data"]
         log.info(f"[executePG] 取得 staging 資料 {len(rows)} 筆")
-        if req.ids:
-            rows = [r for r in rows if r["id"] in req.ids]
+        if req.ids is not None:
+            ids = set(req.ids)
+            rows = [r for r in rows if r["id"] in ids]
             log.info(f"[executePG] 篩選後 {len(rows)} 筆")
+        if req.collector is not None:
+            if not req.ids or set(req.collector) != {r["id"] for r in rows} or set(req.ids) != set(req.collector):
+                raise HTTPException(409, "暫存資料已變更或選取範圍不符，請重新推導 PG 欄位")
         if not rows:
             log.warning("[executePG] 無待寫入資料")
             return {"inserted": 0, "skipped": 0, "errors": [], "message": "無待寫入資料"}
 
         derived = pg_client.derive_pg_fields(rows)
-        log.info(f"[executePG] 推導完成 {len(derived)} 筆，範例: {derived[0] if derived else 'N/A'}")
+        collector_db = os.getenv("COLLECTOR_DB_DATABASE", "").strip()
+        if collector_db:
+            for d in derived:
+                if req.collector is not None:
+                    fields = req.collector[d["id"]]
+                    d["scan_group"] = fields.scan_group
+                    d["unit"] = fields.unit.strip()
+                    d["target_table"] = fields.target_table.strip()
+                elif d["target_source"] != "mapping":
+                    raise HTTPException(422, f"{d['tagname']} 查無目標表對照，請先確認 Collector 目標表")
+                if not d["target_table"]:
+                    raise HTTPException(422, f"{d['tagname']} 缺少 Collector 目標表")
+                if d["scan_group"] not in ("low_freq", "high_freq"):
+                    raise HTTPException(422, f"{d['tagname']} 的訂閱群組須為 low_freq 或 high_freq")
 
         # 2. 寫入正式表
         result = pg_client.import_formal(derived)
@@ -2735,7 +2788,6 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
 
         # 3. 寫入 Collector DB tags 表
         collector_result = None
-        collector_db = os.getenv("COLLECTOR_DB_DATABASE", "").strip()
         if collector_db:
             collector_rows = []
             error_tagnames_formal = {e["tagname"] for e in result.get("errors", [])}
@@ -2745,10 +2797,11 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
                 collector_rows.append({
                     "tagname": d["tagname"],
                     "tag_address": d.get("tag_address", ""),
-                    "scan_group": d.get("scan_group", ""),
+                    "scan_group": d["scan_group"],
+                    "unit": d["unit"],
                     "description": d.get("description", ""),
                     "enable": True,
-                    "target_table": d.get("tabname", ""),
+                    "target_table": d["target_table"],
                 })
             if collector_rows:
                 try:
@@ -2823,18 +2876,22 @@ async def kw_gw_test(req: KwGwSettingsRequest,
         raise HTTPException(status_code=500, detail=f"連線失敗: {e}")
 
 
+def _scale_rows(req, status):
+    """作業區只處理已啟用的點，預覽與執行在路由及批次上限檢查前套用同一條件。"""
+    rows = pg_client.get_staging_list(page=0, page_size=None, scale_status=status)["data"]
+    if req.enabled_only:
+        rows = [row for row in rows if row.get("scale_enabled")]
+    if req.ids:
+        rows = [row for row in rows if row["id"] in req.ids]
+    return rows
+
+
 @app.post("/api/pg/derive/scale")
 async def pg_derive_scale(req: DeriveScaleRequest,
                           user: dict = Depends(require_role("admin", "operator"))):
     """推導 Scale 配置欄位（從暫存表的 scale_enabled/raw_low/raw_high/scaled_low/scaled_high）"""
     try:
-        staging = pg_client.get_staging_list(
-            page=0, page_size=None,
-            scale_status=req.scale_status,
-        )
-        rows = staging["data"]
-        if req.ids:
-            rows = [r for r in rows if r["id"] in req.ids]
+        rows = _scale_rows(req, req.scale_status)
         results = pg_client.derive_scale_fields(rows)
         route_ctx = _load_route_context()
         for item in results:
@@ -2859,10 +2916,7 @@ async def pg_execute_scale(req: ExecuteScaleRequest, request: Request,
     理由同上：批次呼叫 Kepware API 耗時，不能在 event loop 內直接 sleep）。
     Gateway 判斷、排隊、安全鎖、取消與快照語意同 /api/kw/execute。"""
     try:
-        staging = pg_client.get_staging_list(page=0, page_size=None, scale_status="pending")
-        rows = staging["data"]
-        if req.ids:
-            rows = [r for r in rows if r["id"] in req.ids]
+        rows = _scale_rows(req, "pending")
         _check_batch("scale", len(rows))
         if not rows:
             raise HTTPException(status_code=400, detail="無待設定 Scale 的資料")
@@ -3009,6 +3063,7 @@ IO_OUTPUT_COLUMNS = [
     "Site", "System", "SCADA Node Name", "Tag Name",
     "I/O DEVICE", "I/O ADDRESS", "SCALE Enabled",
     "Raw Low", "Raw High", "Scaled Low", "Scaled High", "Description",
+    "Scan Group", "Unit",
 ]
 
 _io_mapping_cache = {}
@@ -3052,6 +3107,9 @@ async def io_mapping_execute(
         b_match = b_index.get(join_key)
 
         out = dict(a_row)
+        for column, alias in (("Scan Group", "scan_group"), ("Unit", "單位")):
+            out[column] = next((v for k, v in a_row.items()
+                                if k and k.strip().lower() in (column.lower(), alias)), "")
         if b_match:
             match_count += 1
             out["_matched"] = True
