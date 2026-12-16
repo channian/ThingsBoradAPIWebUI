@@ -2,11 +2,15 @@
 
 現行 WebUI 透過 Kepware Gateway 管理點位，並與 PostgreSQL 和 Collector Job 整合。請以[操作流程](docs/FLOW_kepware_import.md)、[API 規格](API_SCHEMA.md)和[交接文件](docs/HANDOFF.md)為準。下方涉及 ThingsBoard 的內容為舊版記錄。
 
+## 使用者手冊與疑難排解
+
+下載 [互動式 HTML 手冊](docs/USER_MANUAL.html) 後用瀏覽器離線開啟。按 Ctrl K 可搜尋操作步驟或錯誤代碼。手冊包含可切換流程的架構圖，也可單獨查看[完整架構圖](docs/ARCHITECTURE.svg)。更新方式請見[手冊維護與 Skill](docs/guide/README.md)。
+
 ## 批次同步刪除
 
 在「刪除」上傳[雙欄 CSV](#刪除用-csv)，先按「預演刪除」，核對 Gateway、Channel、Device、群組、Tag 名稱、目標表和 Job。預演不連線現場設備。
 
-確認後會直接刪除 Collector 訂閱，按 Job 合併 Reload，再刪除 Kepware Tag 和 PG 正式列。保留歷史採集值與暫存列。已提交的刪除無法復原，若中斷請使用原檔重新預演並確認續作。
+確認後先到各台 Gateway 讀取並核對待下架的 Tag。全批通過後才刪除 Collector 訂閱，按 Job 合併 Reload，再刪除 Kepware Tag 和 PG 正式列。保留歷史採集值與暫存列。已提交的刪除無法復原，若中斷請使用原檔重新預演並確認續作。
 
 ## 功能特色
 

@@ -16,7 +16,7 @@ status 一覽：
   channel_only     只有 channel 能判斷（對應表查無）
   map_only         只有對應表能判斷（channel 不在任何結構快取，例如尚未同步）
   conflict         channel 與對應表指向不同台 → 擋下
-  conflict_channel channel 同時存在於多台 Gateway → 擋下
+  conflict_channel 多台同名且無對應可辨識 → 擋下
   unrouted         兩種依據都查不到 → 擋下
 """
 
@@ -83,10 +83,15 @@ def resolve_gateway(channel, site, zone,
 
     # 2. channel 同時存在於多台 Gateway
     if len(ch_gws) >= 2:
+        if map_gw in ch_gws:
+            return RouteResult(map_gw, "ok", f"channel {channel} 同時存在多台，依{map_basis}選擇 Gateway {map_gw}")
         ids = "、".join(f"Gateway {g}" for g in sorted(ch_gws))
+        if map_gw is not None:
+            return RouteResult(None, "conflict",
+                               f"channel {channel} 僅在 {ids}，{map_basis} 卻指向 Gateway {map_gw}")
         return RouteResult(
             None, "conflict_channel",
-            f"channel {channel} 同時存在於 {len(ch_gws)} 台 Gateway（{ids}）",
+            f"channel {channel} 同時存在於 {len(ch_gws)} 台 Gateway（{ids}），請核對棟別／園區對應",
         )
 
     # 3. channel 恰 1 台 且 對應表有值 → 交叉檢查

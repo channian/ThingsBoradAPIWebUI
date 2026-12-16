@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>@@TITLE@@</title>
+<style>
+*{box-sizing:border-box}html{--ink:#14223b;--blue:#2059d9;--muted:#52657d;--line:#dce4ef;--pale:#e8f0ff;--side:246px;--bar:70px;scroll-padding-top:88px}
+body{margin:0;color:var(--ink);font:15px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang TC","Microsoft JhengHei","Noto Sans CJK TC",sans-serif;background:white}
+button,input,select{font:inherit;color:inherit}button,a{cursor:pointer;touch-action:manipulation}a{color:var(--blue);text-decoration:none}button{background:transparent;border:0;padding:0}
+button:hover,a:hover{color:#1648bd}a:hover{text-decoration:underline}button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible,[tabindex="0"]:focus-visible{outline:3px solid #6199ff;outline-offset:2px}
+svg.ico{width:19px;height:19px;flex:none;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+header,.row,.brand,.btn,nav a,.field,.pills,.trail,.inspect,.foot{display:flex;align-items:center;gap:10px}
+header{position:sticky;top:0;z-index:6;padding:0 30px 0 23px;height:var(--bar);border-bottom:1px solid var(--line);background:white}
+.brand{font-size:19px;font-weight:720;letter-spacing:-.45px;color:var(--ink);white-space:nowrap}.brand:hover{text-decoration:none}.brand svg{width:35px;height:36px}
+.subtitle{font-size:15px;letter-spacing:.055em;padding-left:18px;margin-left:9px;border-left:1px solid #cdd6e1;color:#44526b}
+header .field{margin-left:auto;min-width:min(340px,35vw);justify-content:flex-start}
+.field{padding:8px 12px;background:#f6f8fc;border:1px solid var(--line);border-radius:9px;color:var(--muted);font-size:14px;text-align:left}
+kbd{line-height:1.6;font-size:11px;border:1px solid var(--line);padding:0 6px;background:white;border-radius:4px;margin-left:auto}
+.btn{border:1px solid var(--line);border-radius:8px;font-size:14px;padding:7px 13px;justify-content:center;color:#324763;font-weight:550;background:white}
+.btn:hover,.field:hover{border-color:#91ade6;text-decoration:none;background:#f5f9ff}
+#menu,.shade{display:none}
+aside{position:fixed;z-index:5;left:0;top:var(--bar);bottom:0;width:var(--side);display:flex;flex-direction:column;background:#f8fafc;border-right:1px solid var(--line)}
+nav{padding:20px 15px;overflow:auto;flex:1}
+nav h3{font-size:12px;font-weight:600;letter-spacing:.14em;margin:22px 12px 7px;color:#65768e}
+nav h3:first-child{margin-top:0}
+nav a{line-height:1.45;color:#3a4d66;padding:10px 13px;border-radius:8px;font-size:14px;gap:12px;font-weight:500;margin:2px 0}
+nav a:hover{background:#eff3f9;text-decoration:none}nav a[aria-current]{background:#e4edff;color:var(--blue);font-weight:700}
+nav a svg{color:#617895}nav a[aria-current] svg{color:inherit}
+.n{width:19px;line-height:19px;height:19px;border:1px solid #cdd9e7;border-radius:6px;color:#50698b;text-align:center;font:600 12px/17px ui-monospace,monospace}
+[aria-current] .n{background:var(--blue);color:white;border-color:transparent}
+.foot{font-size:12px;color:#53637c;padding:14px 24px;border-top:1px solid var(--line);justify-content:space-between}
+.version{font:12px ui-monospace,monospace;letter-spacing:.03em}
+main{margin-left:var(--side)}.wrap{max-width:1220px;margin:auto;padding:32px clamp(28px,4vw,70px) 64px}.trail{font-size:13px;color:#5a6c83;margin:0 0 13px}.trail a{color:#415a7c}.trail svg{width:14px}
+h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(27px,2.5vw,36px);letter-spacing:-.04em;line-height:1.35;font-weight:750}h2{font-size:20px;letter-spacing:-.02em;line-height:1.5}
+.lead{color:var(--muted);margin-top:8px;max-width:840px;font-size:15px}
+.top{justify-content:space-between;flex-wrap:wrap;align-items:flex-start}
+.paper{border:1px solid #d8e2f0;border-radius:15px;box-shadow:0 3px 10px #16345706;overflow:hidden;margin-top:24px}
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 18px;background:#fff;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.pills{flex-wrap:wrap;gap:4px}.pills button{font-size:14px;font-weight:550;border-radius:7px;padding:6px 15px;color:#475a76}
+.pills button:hover{background:#eaf1ff}.pills button[aria-pressed=true]{background:#2059d9;color:white}
+.toolbar .btn{border:0;padding:5px 6px}.toolbar .btn svg{width:16px}
+.canvas{background-color:#f8fbff;background-image:radial-gradient(#dce5f2 .8px,transparent 1px);background-size:16px 16px}
+.canvas>svg{width:100%;display:block;max-height:52vh;min-height:220px;margin:auto}
+.node{cursor:pointer}.node text,.wire text{font-family:inherit;pointer-events:none}
+.node .hit{stroke:transparent;fill:transparent}
+.node:hover .hit,.node:focus .hit,.node.chosen .hit{fill:#ffffff;stroke:#628feb;stroke-width:1.8}
+.node:focus{outline:0}.node:focus-visible .hit{stroke-width:3}.faint{opacity:.25}.node:hover,.node:focus{opacity:1}
+.wire text{fill:#4b617e;font-size:14px;font-weight:500;paint-order:stroke;stroke:#f8fbff;stroke-width:8;stroke-linejoin:round}
+.node .nt{font-size:17px;fill:#152c4d;font-weight:700}.node .ns{font-size:13px;fill:#546983}
+.inspect{border-top:1px solid var(--line);padding:17px 23px;gap:14px;min-height:94px;background:white}
+.inspect>div{flex:1}.inspect p{font-size:14px;color:var(--muted);line-height:1.7}.inspect a{font-size:14px;white-space:nowrap;font-weight:600}
+.sign{border-radius:10px;color:#2557cb;background:#eaf1ff;display:inline-grid;place-items:center;width:41px;height:41px;flex:none}
+.row{flex-wrap:wrap}.jump{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:14px}
+.jump a{display:flex;align-items:center;gap:13px;color:var(--ink);border:1px solid var(--line);padding:17px;border-radius:12px;font-weight:650;font-size:15px}
+.jump a:hover{border-color:#8fb2ea;text-decoration:none;background:#fbfdff}.jump a>svg{margin-left:auto;color:#6c82a0}
+.jump a:nth-child(2) .sign{background:#e0f6f1;color:#067e73}.jump a:nth-child(3) .sign{background:#f1eaff;color:#7743c1}
+.jump small{display:block;font-weight:400;font-size:12px;color:var(--muted)}
+.minimap,.hint{display:none}.next{margin-top:27px}.next>h2{font-size:18px}
+article{max-width:950px}article section{margin-top:25px}article h2{margin:0 0 11px}
+ol{list-style:none;counter-reset:item;margin:0;padding:0}
+li{position:relative;counter-increment:item;padding:3px 0 12px 40px}
+li:before{position:absolute;content:counter(item);left:0;top:4px;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--pale);color:#2457ba;font:600 13px sans-serif}
+code,pre{font:14px/1.65 ui-monospace,"Cascadia Code",Consolas,monospace}code{padding:2px 5px;border-radius:4px;color:#1b4c9b;background:#edf3fc;overflow-wrap:anywhere}
+pre{margin:10px 0;background:#132641;color:#edf4ff;border-radius:9px;overflow:auto;padding:17px;white-space:pre}
+.table{overflow:auto;border:1px solid var(--line);border-radius:10px}table{border-collapse:collapse;width:100%;text-align:left;font-size:14px}th,td{vertical-align:top;padding:10px 15px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}tr:last-child td{border-bottom:0}th{background:#f3f7fc;color:#334d70}td:first-child{font-weight:600;width:22%}
+.call{padding:15px 19px;border-radius:0 9px 9px 0;background:#f0f6ff;border-left:4px solid #4b80e4;font-size:14px}.call h2{font-size:16px;margin-bottom:5px;color:#244c91}.warn{background:#fffaef;border-color:#d79121}.warn h2{color:#98540b}
+figure button{width:100%;cursor:zoom-in;display:block}figure img{display:block;width:100%;border:1px solid var(--line);border-radius:11px}
+figcaption{font-size:13px;text-align:center;color:#52657d;margin:7px 0 0}
+.related{border-top:1px solid var(--line);padding-top:18px;margin-top:32px}
+.check{border:1px solid var(--line);padding:16px 20px;border-radius:10px}.check label{display:flex;align-items:baseline;gap:10px;padding:5px 0;cursor:pointer}.check input{accent-color:var(--blue);width:16px;height:16px;flex:none;margin:0}.check label:has(:checked){color:#417365}.check small{margin-left:auto;color:var(--muted)}.check button{color:var(--blue);font-size:13px}
+dialog{color:var(--ink);border:1px solid var(--line);border-radius:15px;width:min(660px,92vw);padding:0;box-shadow:0 24px 90px #10254330;max-height:88vh}
+dialog::backdrop{background:#14274384;backdrop-filter:blur(3px)}dialog .bar{position:sticky;top:0;background:white;z-index:2;display:flex;padding:15px 19px;align-items:center;gap:12px;border-bottom:1px solid var(--line)}.bar button{margin-left:auto}
+#zoom{width:min(1500px,96vw)}#zoom .canvas>svg{max-height:64vh}#zoom img{display:block;width:100%}
+#find input,#q{background:transparent;border:none;min-width:0;width:100%;color:var(--ink);padding:3px 5px}
+#hits{padding:10px 14px;max-height:60vh;overflow:auto}#hits a{display:block;border-radius:8px;padding:10px 13px;color:var(--ink)}#hits a:hover,#hits a:focus{background:var(--pale);text-decoration:none}#hits small{display:block;color:var(--muted)}#hits span{color:var(--blue);font-size:13px;margin-right:12px}
+.tools{margin:20px 0 15px}.tools .field{margin-bottom:14px}.tools .pills button{background:#f3f6fb}.tools .pills button[aria-pressed=true]{background:var(--blue);color:white}
+details{scroll-margin-top:calc(var(--bar) + 12px);border-bottom:1px solid var(--line)}summary{display:flex;align-items:center;gap:12px;cursor:pointer;list-style:none;padding:18px 4px;font-weight:600;font-size:16px}
+summary::-webkit-details-marker{display:none}summary:after{content:'+';margin-left:auto;color:#45628e;font:22px/1.2 sans-serif}details[open] summary:after{content:'−'}details[open] summary{color:var(--blue)}
+summary span{color:#415d8a;background:#eef3fa;padding:3px 9px;font-size:12px;font-weight:500;border-radius:5px;white-space:nowrap}
+.answer{padding:0 10px 24px 4px}.answer p{color:#435977;margin:0 0 16px}.answer a{font-size:14px;font-weight:600}
+.printOnly{display:none}.off{display:none!important}
+@media(min-width:1600px){html{--side:275px}.wrap{max-width:1320px}}
+@media(max-width:1080px){html{--side:215px}.jump{gap:9px}.jump a{padding:12px;gap:8px}.jump small{display:none}.wrap{padding:26px 24px}.toolbar{padding:10px}.pills button{padding:6px 11px}nav{padding:16px 10px}.inspect{padding:14px}.canvas>svg{min-height:0}}
+@media(max-width:920px){#menu{display:inline-grid;place-items:center;padding:5px}aside{display:none;width:262px}.open aside{display:flex}.open .shade{display:block;position:fixed;inset:var(--bar) 0 0;background:#132a4f66;z-index:4}main{margin:0}header{padding:0 15px}header .field{min-width:0}.subtitle{display:none}}
+@media(max-width:700px){html{--bar:58px}header{gap:6px;padding:0 10px}.brand{font-size:16px;gap:7px}.brand svg{width:29px}.field kbd,header button span,.jump a small,.inspect .sign{display:none}header .field,header .btn{padding:8px;border:none;background:none}.wrap{padding:18px 16px 40px}.lead{font-size:14px}.jump{grid-template-columns:1fr}.jump a{gap:13px;padding:10px 14px}.sign{width:34px;height:34px}.paper{margin-top:16px}.toolbar{gap:3px;padding:9px 7px}.toolbar .row{gap:0}.toolbar .btn span{display:none}.toolbar .pills button{font-size:13px;padding:6px 6px}.inspect{display:block}.inspect p{margin:4px 0 8px}.hint{display:block;color:#456184;font-size:12px;text-align:center;padding:7px 5px 0}.minimap{display:flex;flex-wrap:wrap;padding:8px;gap:5px}.minimap button{padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:white;font-size:12px}.minimap button[aria-pressed=true]{background:var(--pale);color:var(--blue)}.canvas{overflow:auto}.canvas>svg{min-width:710px}#zoom img{width:auto;min-width:100%}.trail{font-size:12px}.check{padding:13px}.table td,.table th{padding:8px}td:first-child{min-width:84px}.answer{font-size:14px}summary{font-size:15px}pre{font-size:12px}h2{font-size:18px}}
+@media print{header,aside,.trail,.shade,dialog,.toolbar,.hint,.minimap,.next,.related,.tools,.btn,.check button,.check small,.inspect a,.jump,.answer a{display:none!important}main{margin:0}.wrap{padding:0}body{font-size:11pt}.printOnly{display:block;margin:0 0 12px;color:#446080}figure,details,li,tr,.call,.paper,.check{break-inside:avoid}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);border:1px solid #bbb}h2{break-after:avoid}.canvas>svg{min-width:0}.paper{box-shadow:none}.faint{opacity:.7}.table{overflow:visible}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header>
+<button id="menu" aria-label="開啟目錄" aria-expanded="false"></button>
+<a class="brand" href="#map"><svg viewBox="0 0 36 36" aria-hidden="true"><path fill="#245ad9" d="M2 10 18 1l16 9-16 9z"/><path fill="#81b6ff" d="M2 15l16 9 16-9v6l-16 9L2 21z"/><path fill="#224497" d="M2 24l16 9 16-9v3L18 36 2 27z"/></svg><span id="brand"></span></a>
+<span class="subtitle" id="subtitle"></span>
+<button class="field" id="search" aria-label="搜尋手冊"></button>
+<button class="btn" id="print" aria-label="列印本頁"></button>
+</header>
+<div class="shade"></div>
+<aside><nav aria-label="手冊目錄"></nav><div class="foot"><span>適用版本</span><span class="version"></span></div></aside>
+<main><div class="wrap" id="view"></div></main>
+<dialog id="find" aria-label="全文搜尋"><div class="bar"><input id="term" type="search" placeholder="輸入關鍵字或錯誤代碼" aria-label="搜尋手冊內容"><button aria-label="關閉搜尋"></button></div><div id="hits"></div></dialog>
+<dialog id="zoom" aria-label="檢視大圖"><div class="bar"><strong></strong><button aria-label="關閉大圖"></button></div><div id="enlarge"></div></dialog>
+<noscript>請使用啟用 JavaScript 的瀏覽器開啟此離線手冊。</noscript>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+'use strict'
+const $=s=>document.querySelector(s), D=JSON.parse($('#data').textContent), V=$('#view')
+const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
+const fmt=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>')
+const icons={
+map:'M9 3h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM12 8v4m-7 4v-4h14v4',
+book:'M12 5C9 3 6 3 2 4v15c4-1 7-1 10 1 3-2 6-2 10-1V4c-4-1-7-1-10 1v15',
+help:'M10 3a6 6 0 0 0-7 8l4-4 3 3-4 4a6 6 0 0 0 7-1l7 8 2-2-8-8a6 6 0 0 0-4-8Z',
+search:'M17 17l5 5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
+print:'M6 8V3h12v5M6 17H2V8h20v9h-4M6 14h12v8H6zM17 11h1',
+arrow:'M4 12h16m-6-6 6 6-6 6',right:'m9 6 6 6-6 6',
+close:'M6 6l12 12M18 6 6 18',menu:'M3 6h18M3 12h18M3 18h18',
+delete:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+list:'M9 6h12M9 12h12M9 18h12M3 6h1M3 12h1M3 18h1',
+settings:'M3 6h8m4 0h6M3 12h2m4 0h12M3 18h12m4 0h2M11 4h4v4h-4zM5 10h4v4H5zM15 16h4v4h-4z',
+sync:'M20 9a8 8 0 0 0-14-3L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5',
+file:'M5 2h9l5 5v15H5zM14 2v6h5M8 13h8M8 17h5',
+expand:'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+pin:'M12 2v2m0 16v2M2 12h2m16 0h2M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+upload:'M12 16V3m-5 5 5-5 5 5M3 15v6h18v-6',
+download:'M12 3v13m-5-5 5 5 5-5M3 16v5h18v-5',
+clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 7v5l4 2'}
+const ico=k=>'<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="'+(icons[k]||icons.book)+'"/></svg>'
+const pages=[{id:'map',section:'手冊導覽',nav:'系統架構圖',icon:'map',lead:D.lead},...D.pages,{id:'help',section:'手冊導覽',nav:'疑難排解',icon:'help',lead:'依操作階段與錯誤訊息找出處理方式。'}]
+const byId=id=>pages.find(p=>p.id===id)
+const link=(id,label,cls='')=>'<a class="'+cls+'" href="#'+id+'">'+esc(label||byId(id).nav)+ico('arrow')+'</a>'
+const nav=$('nav'), find=$('#find'), zoom=$('#zoom')
+$('#brand').textContent=D.product
+$('#subtitle').textContent=D.name
+$('.version').textContent=D.version
+$('#menu').innerHTML=ico('menu')
+$('#print').innerHTML=ico('print')+'<span>列印本頁</span>'
+$('#print').onclick=()=>window.print()
+$('#search').innerHTML=ico('search')+'<span>搜尋操作、錯誤代碼…</span><kbd>Ctrl K</kbd>'
+for(const section of new Set(pages.map(p=>p.section))){
+ nav.innerHTML+='<h3>'+esc(section)+'</h3>'+pages.filter(p=>p.section===section).map(p=>'<a href="#'+p.id+'">'+(p.num?'<span class="n">'+esc(p.num)+'</span>':ico(p.icon)) +esc(p.nav)+'</a>').join('')
+}
+let current='map',flow=0,node='',filter='全部'
+function menu(on){document.body.classList.toggle('open',on);$('#menu').setAttribute('aria-expanded',String(on))}
+$('#menu').onclick=()=>menu(!document.body.classList.contains('open'))
+$('.shade').onclick=()=>menu(false)
+function head(p){
+ return '<div class="printOnly">'+esc(D.product+'  /  '+D.name+'  ·  '+D.version)+'</div><div class="trail"><a href="#map">'+esc(D.name)+'</a>'+ico('right')+esc(p.section)+(p.num?'　/　'+esc(p.num):'')+'</div><h1 tabindex="-1">'+esc(p.title||p.nav)+'</h1><p class="lead">'+fmt(p.lead)+'</p>'
+}
+function art(n,id){
+ const c=n.color, paint='url(#g'+id+')', line='stroke="'+c+'" stroke-width="1.5" stroke-linejoin="round"'
+ const cap='<defs><linearGradient id="g'+id+'" x1="0%" y1="0%" x2="100%" y2="15%"><stop stop-color="'+c+'" stop-opacity=".56"/><stop offset=".62" stop-color="'+c+'"/><stop offset="1" stop-color="'+c+'" stop-opacity=".86"/></linearGradient></defs><ellipse cx="0" cy="31" rx="37" ry="6" fill="'+c+'" opacity=".09"/>'
+ const stack=(i)=>'<g transform="translate(0 '+i+')"><path d="M-32 -5 0 8 32-5V7L0 21-32 7Z" fill="'+paint+'" '+line+'/><path d="M0 8v13L32 7V-5Z" fill="#103359" opacity=".23"/><path d="M-32-5 0-18 32-5 0 9Z" fill="white" '+line+'/><path d="M-32-5 0-18 32-5 0 9Z" fill="'+c+'" opacity=".22"/><path d="M-25 2l10 4m4 2 3 1" stroke="white" stroke-width="2.2" stroke-linecap="round"/></g>'
+ const cylinder=(i)=>'<g transform="translate(0 '+i+')"><path d="M-26-8v13a26 9 0 0 0 52 0V-8" fill="'+paint+'" '+line+'/><ellipse cy="-8" rx="26" ry="9" fill="white" '+line+'/><ellipse cy="-8" rx="24" ry="8" fill="'+c+'" opacity=".21"/><path d="M-19 1l5 2" stroke="white" stroke-width="2" stroke-linecap="round"/></g>'
+ if(n.icon==='db')return cap+cylinder(14)+cylinder(-1)+cylinder(-16)
+ if(n.icon==='server')return cap+stack(10)+stack(-7)+stack(-24)
+ if(n.icon==='job')return cap+stack(9)+stack(-6)+'<g transform="translate(4 -21)"><circle r="20" fill="white" '+line+'/><circle r="16.5" fill="'+c+'"/><path d="M-5-9 10 0-5 9Z" fill="white"/></g>'
+ if(n.icon==='box')return cap+'<g '+line+'><path d="M-32-17 0-33 32-17V16L0 32-32 16Z" fill="'+paint+'"/><path d="M0-33 32-17 0-1-32-17Z" fill="#fff" fill-opacity=".67"/><path d="M0-1 32-17V16L0 32Z" fill="#153374" opacity=".3"/></g><path d="M-16-8 16-24M-16-24 16-8V8m-16-9v33m-24-24 12 6" fill="none" stroke="white" stroke-width="2.5"/>'
+ return cap+'<g '+line+'><path d="M-10 8h20v15l10 5h-40l10-5Z" fill="'+paint+'"/><rect x="-35" y="-31" width="70" height="49" rx="6" fill="'+paint+'"/><rect x="-31" y="-27" width="62" height="39" rx="3" fill="white"/><path d="M-30-19h60" stroke-opacity=".5"/></g><g fill="'+c+'"><circle cx="-26" cy="-23" r="1.5"/><circle cx="-21" cy="-23" r="1.5"/><circle cx="-16" cy="-23" r="1.5"/>'+(n.icon==='chart'?'<path d="M-25 3l12-11 10 6 10-10 9 7 9-9" fill="none" stroke="'+c+'" stroke-width="3"/><path d="M-25 3l12-11 10 6 10-10 9 7 9-9V7h-50Z" opacity=".18"/>':'<rect x="-26" y="-14" width="13" height="21" rx="2" opacity=".75"/><rect x="-9" y="-14" width="34" height="8" rx="2" opacity=".26"/><path d="M-9 0H24M-9 5H14" stroke="'+c+'" stroke-width="2.5" opacity=".68"/>')+'</g>'
+}
+function draw(big=false){
+ const f=D.flows[flow], active=new Set(f.edges.flatMap(i=>[D.edges[i].from,D.edges[i].to])), id=big?'b':'a'
+ const lit=(e,i)=>node?(e.from===node||e.to===node):f.edges.includes(i)
+ const wire=D.edges.map((e,i)=>{
+  let c=e.data?'#078876':'#3368d3',on=lit(e,i)
+  return '<g class="wire'+(on?'':' faint')+'"><path d="'+e.path+'" stroke="'+c+'" stroke-width="2.1" marker-end="url(#'+id+(e.data?'d':'c')+')" fill="none" '+(e.data?'stroke-dasharray="6 5"':'')+'/><text text-anchor="middle" x="'+e.x+'" y="'+e.y+'">'+esc(e.label)+'</text></g>'
+ }).join('')
+ const nodes=Object.entries(D.nodes).map(([k,n])=>'<g role="button" tabindex="0" aria-label="'+esc(n.title)+'" aria-pressed="'+(node===k)+'" class="node'+(node===k?' chosen':'')+(!node&&!active.has(k)?' faint':'')+'" data-node="'+k+'" transform="translate('+n.x+' '+n.y+')"><rect class="hit" x="-80" y="-65" width="160" height="127" rx="14"/><g transform="translate(0 -17) scale(.94)">'+art(n,id+k)+'</g><text text-anchor="middle" y="33" class="nt">'+esc(n.title)+'</text><text text-anchor="middle" y="53" class="ns">'+esc(n.sub)+'</text></g>').join('')
+ const item=node?D.nodes[node]:f
+ const content='<div class="canvas" tabindex="0"><svg viewBox="0 0 1000 390" role="group" aria-label="互動式系統架構圖"><defs>'+['c','d'].map(m=>'<marker id="'+id+m+'" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="'+(m==='c'?'#3368d3':'#078876')+'"/></marker>').join('')+'</defs>'+wire+nodes+'</svg></div><div class="hint">左右滑動查看全圖，或點選下方節點</div><div class="minimap">'+Object.entries(D.nodes).map(([k,n])=>'<button data-node="'+k+'" aria-pressed="'+(k===node)+'">'+esc(n.title)+'</button>').join('')+'</div><div class="inspect" aria-live="polite"><span class="sign">'+ico(node?'pin':'map')+'</span><div><b>'+esc(node?item.title:item.caption)+'</b><p>'+fmt(item.body)+'</p></div>'+link(item.page)+'</div>'
+ return content
+}
+function saveFile(file,blob){
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(blob)
+ a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+}
+function exportDiagram(){
+ const svg=$('#chart svg').cloneNode(true)
+ svg.querySelectorAll('.hit').forEach(el=>el.remove())
+ svg.querySelectorAll('[data-node]').forEach(el=>{
+  for(const attr of ['data-node','tabindex','role','aria-pressed'])el.removeAttribute(attr)
+ })
+ const label=node?D.nodes[node].title:D.flows[flow].title
+ const file='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 460" width="1600" height="736" font-family="Microsoft JhengHei, Noto Sans CJK TC, sans-serif">'+
+ '<title>'+esc(D.product+' · 系統架構圖 · '+label)+'</title>'+
+ '<style>.wire text{fill:#42597a;font-size:14px;paint-order:stroke;stroke:#f8fbff;stroke-width:8;stroke-linejoin:round}.nt{font-size:17px;fill:#152c4d;font-weight:700}.ns{font-size:13px;fill:#546983}.faint{opacity:.27}</style>'+
+ '<rect width="1000" height="460" fill="#f8fbff"/><rect width="1000" height="66" fill="#fff"/>'+
+ '<text x="30" y="41" font-size="22" font-weight="700" fill="#14223b">'+esc(D.product+'  ·  系統架構圖  /  '+label)+'</text>'+
+ '<text text-anchor="end" x="970" y="40" font-size="15" fill="#52657d">'+esc(D.version)+'</text>'+
+ '<g transform="translate(0 67)">'+svg.innerHTML+'</g></svg>'
+ saveFile('architecture.svg',new Blob([file],{type:'image/svg+xml;charset=utf-8'}))
+}
+function map(){
+ const tabs=D.flows.map((f,i)=>'<button data-flow="'+i+'" aria-pressed="'+(flow===i)+'">'+esc(f.title)+'</button>').join('')
+ const jumps=D.shortcuts.map(([id,title,sub,icon])=>'<a href="#'+id+'"><span class="sign">'+ico(icon)+'</span><div>'+esc(title)+'<small>'+esc(sub)+'</small></div>'+ico('right')+'</a>').join('')
+ V.innerHTML=head(byId('map'))+'<div class="paper"><div class="toolbar"><div class="pills" aria-label="流程篩選">'+tabs+'</div><div class="row"><button id="export" class="btn" aria-label="下載目前架構圖 SVG" title="下載目前架構圖 SVG">'+ico('download')+'<span>下載 SVG</span></button><button data-zoom="map"  class="btn" aria-label="放大架構圖">'+ico('expand')+'<span>放大檢視</span></button></div></div><div id="chart">'+draw()+'</div></div><div class="next"><h2>常用操作</h2><div class="jump">'+jumps+'</div></div>'
+}
+const list=items=>'<ol>'+items.map(s=>'<li>'+fmt(s)+'</li>').join('')+'</ol>'
+function block([type,title,v],i){
+ const h='<h2>'+esc(title)+'</h2>',items=(kind,row)=>'<tr>'+row.map(x=>'<'+kind+'>'+fmt(x)+'</'+kind+'>').join('')+'</tr>'
+ switch(type){
+ case 'image':return '<section><figure><button data-zoom="'+i+'" aria-label="放大畫面 '+esc(title)+'"><img alt="'+esc(title)+'" src="'+D.pictures[v]+'"></button><figcaption>'+esc(title)+'　·　測試畫面，點圖放大</figcaption></figure></section>'
+ case 'table':return '<section>'+h+'<div class="table" tabindex="0"><table><thead>'+items('th',v[0])+'</thead><tbody>'+v.slice(1).map(row=>items('td',row)).join('')+'</tbody></table></div></section>'
+ case 'steps':return '<section>'+h+list(v)+'</section>'
+ case 'check':return '<section class="check" data-check="'+i+'"><div class="row"><h2>'+esc(title)+'</h2><small aria-live="polite"></small><button data-reset="'+i+'">重設</button></div>'+v.map((s,j)=>'<label><input type="checkbox" data-i="'+j+'"><span>'+fmt(s)+'</span></label>').join('')+'</section>'
+ case 'code':case 'csv':return '<section><div class="row">'+h+(type==='csv'?'<button class="btn" data-csv="'+i+'">'+ico('download')+'下載範例</button>':'')+'</div><pre tabindex="0">'+esc(v)+'</pre></section>'
+ case 'text':return '<section>'+h+'<p>'+fmt(v)+'</p></section>'
+ default:return '<section class="call '+type+'">'+h+'<p>'+fmt(v)+'</p></section>'
+ }
+}
+const checked=new Set()
+function updateChecks(){
+ document.querySelectorAll('[data-check]').forEach(c=>{
+ const all=[...c.querySelectorAll('input')]
+ all.forEach(el=>{
+ const key=current+'-'+c.dataset.check+'-'+el.dataset.i
+ el.checked=checked.has(key)
+ el.onchange=()=>{if(el.checked)checked.add(key);else checked.delete(key);updateChecks()}
+ })
+ c.querySelector('small').textContent='已核對 '+all.filter(el=>el.checked).length+' / '+all.length
+ })
+}
+function article(p){
+ V.innerHTML='<article>'+head(p)+p.blocks.map(block).join('')+'<div class="row related">'+p.links.map(k=>link(k,null,'btn')).join('')+'</div></article>'
+ updateChecks()
+}
+const match=(s,q)=>q.trim().toLowerCase().split(/\s+/).every(t=>s.toLowerCase().includes(t))
+function help(index){
+ filter='全部'
+ V.innerHTML=head(byId('help'))+'<div class="tools"><label class="field">'+ico('search')+'<input id="q" type="search" aria-label="篩選問題" placeholder="篩選錯誤訊息、代碼或症狀"></label><div class="pills">'+[...new Set(['全部',...D.issues.map(x=>x.group)])].map(g=>'<button data-filter="'+esc(g)+'">'+esc(g)+'</button>').join('')+'</div></div><div id="answers">'+D.issues.map((x,i)=>'<details id="problem'+i+'"><summary><span>'+esc(x.group)+'</span>'+esc(x.symptom)+'</summary><div class="answer"><p>'+fmt(x.cause)+'</p>'+list(x.steps)+link(x.page)+'</div></details>').join('')+'</div><p id="empty" class="off">查無符合項目，請換個關鍵字或改選「全部」。</p>'
+ $('#q').oninput=filterHelp
+ filterHelp()
+ let hit=$('#problem'+Number(index))
+ if(hit){hit.open=true;hit.scrollIntoView({block:'start'})}
+}
+function filterHelp(){
+ document.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.filter===filter)))
+ let count=0
+ D.issues.forEach((x,i)=>{
+ const show=(filter==='全部'||x.group===filter)&&match(JSON.stringify(x),$('#q').value)
+ $('#problem'+i).classList.toggle('off',!show);if(show)count++
+ })
+ $('#empty').classList.toggle('off',!!count)
+}
+function route(){
+ const [id,idx]=location.hash.slice(1).split('/')
+ current=byId(id)?id:'map'
+ find.close();zoom.close();menu(false)
+ nav.querySelectorAll('a').forEach(a=>{a.removeAttribute('aria-current');if(a.hash==='#'+current)a.setAttribute('aria-current','page')})
+ document.title=byId(current).nav+' · '+D.product+' '+D.name
+ window.scrollTo(0,0)
+ if(current==='map'){flow=0;node=idx && Object.prototype.hasOwnProperty.call(D.nodes,idx)?idx:'';map()}
+ else if(current==='help')help(idx)
+ else article(byId(current))
+}
+function results(){
+ const q=$('#term').value
+ const arr=[...pages.map(p=>[p.id,p.section,p.title||p.nav,p.lead,p]),...D.issues.map((x,i)=>['help/'+i,'排解 · '+x.group,x.symptom,x.cause,x]),...Object.entries(D.nodes).map(([k,n])=>['map/'+k,'架構圖',n.title,n.body,n])]
+ const hits=arr.filter(a=>match(JSON.stringify(a),q))
+ if(q.trim())hits.sort((a,b)=>Number(match(b[2],q))-Number(match(a[2],q)))
+ $('#hits').innerHTML=hits.map(([id,g,t,l])=>'<a href="#'+id+'"><span>'+esc(g)+'</span><b>'+esc(t)+'</b><small>'+fmt(l)+'</small></a>').join('')||'找不到結果，請嘗試更短的關鍵字。'
+}
+function search(){$('#term').value='';results();find.showModal();$('#term').focus()}
+$('#search').onclick=search
+$('#term').oninput=results
+$('#term').onkeydown=e=>{if(e.key==='Enter')$('#hits a')?.click()}
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!zoom.open){e.preventDefault();search()}
+ if(e.key==='Escape')menu(false)
+ if(e.target.matches('g[data-node]')&&(e.key==='Enter'||e.key===' ')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}))}
+})
+for(const d of [zoom,find]){
+ d.querySelector('button').innerHTML=ico('close')
+ d.querySelector('button').onclick=()=>d.close()
+ d.onclick=e=>{if(e.target===d)d.close()}
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button,[data-node],a')
+ if(!b)return
+ const d=b.dataset
+ if(b.tagName==='A'&&b.hash){menu(false);zoom.close();find.close();if(b.hash===location.hash){e.preventDefault();route()}return}
+ if(b.id==='export')exportDiagram()
+ if('flow' in d){node='';flow=Number(d.flow);map();$('[data-flow="'+flow+'"]').focus({preventScroll:true})}
+ if(d.node){
+ const mini=!!b.closest('.minimap'),big=zoom.open,root=big?$('#enlarge'):$('#chart')
+ const left=root.querySelector('.canvas').scrollLeft
+ node=node===d.node?'':d.node
+ $('#chart').innerHTML=draw()
+ if(big)root.innerHTML=draw(true)
+ const canvas=root.querySelector('.canvas')
+ canvas.scrollLeft=mini&&node ? D.nodes[node].x/1000*canvas.scrollWidth-canvas.clientWidth/2 : left
+ root.querySelector((mini?'button':'g')+'[data-node="'+d.node+'"]').focus({preventScroll:true})
+ }
+ if('zoom' in d){
+ const item=d.zoom==='map'?null:byId(current).blocks[Number(d.zoom)]
+ $('#zoom strong').textContent=item?item[1]:'系統架構圖 · '+D.flows[flow].title
+ $('#enlarge').innerHTML=item?'<img alt="'+esc(item[1])+'" src="'+D.pictures[item[2]]+'">':draw(true)
+ zoom.showModal()
+ }
+ if('csv' in d){
+ const [,file,s]=byId(current).blocks[Number(d.csv)]
+ saveFile(file,new Blob(['\uFEFF',s.replaceAll('\n','\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'}))
+ }
+ if('reset' in d){for(const k of checked)if(k.startsWith(current+'-'+d.reset+'-'))checked.delete(k);updateChecks()}
+ if('filter' in d){filter=d.filter;filterHelp()}
+})
+let restore=[]
+window.onbeforeprint=()=>{restore=[...document.querySelectorAll('details:not([open])')];restore.forEach(d=>d.open=true)}
+window.onafterprint=()=>restore.forEach(d=>d.open=false)
+window.addEventListener('hashchange',route)
+route()
+</script>
+</body>
+</html>

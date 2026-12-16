@@ -42,7 +42,9 @@ from app.config_manager import ConfigManager
 from app.pg_client import PGClient
 from app.collector_jobs import JobSettings, ReloadRequest, RouteRequest, resolve_targets, send_reload
 from psycopg2.errors import UniqueViolation
-from app.kw_gw_client import KepwareGatewayClient, not_applied_keys, not_applied_message
+from app.kw_gw_client import (
+    KepwareGatewayClient, StructureError, is_missing_tag, tag_matches, not_applied_keys, not_applied_message,
+)
 from app.gateway_router import (
     resolve_gateway, find_unmapped, localize_reason, group_by_gateway, is_routable,
 )
@@ -1225,8 +1227,8 @@ async def kw_test_gateway(gw_id: int, user: dict = Depends(get_current_user)):
 
 
 @app.post("/api/kw/gateways/{gw_id}/sync")
-async def kw_sync_structure(gw_id: int, request: Request,
-                            user: dict = Depends(require_role("admin", "operator"))):
+def kw_sync_structure(gw_id: int, request: Request,
+                      user: dict = Depends(require_role("admin", "operator"))):
     """從指定 Gateway 拉取 Channel/Device/TagGroup 結構並寫入 DB"""
     gw = pg_client.get_gateway(gw_id)
     if not gw:
@@ -1239,7 +1241,9 @@ async def kw_sync_structure(gw_id: int, request: Request,
         counts = pg_client.sync_structure(gw_id, structure)
         _log_activity(request, user, "sync_structure",
                       f"Gateway '{gw['name']}' 結構同步: {counts['channels']}ch/{counts['devices']}dev/{counts['groups']}grp")
-        return {"success": True, **counts}
+        return {"success": True, **counts, "channel_names": sorted(structure)}
+    except StructureError as exc:
+        raise HTTPException(status_code=502, detail=f"{exc}，未覆寫原結構快取") from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -1714,7 +1718,8 @@ def _kw_execute_worker(view, part) -> dict:
                     ))
                 success_ids.append(item["id"])
                 success_count += 1
-                view.add_result(tag, "success", "")
+                existing = isinstance(created, dict) and created.get("already_exists")
+                view.add_result(tag, "success", "已存在" if existing else "")
                 _record_not_applied(view, part, warnings, "create", item, created)
             except requests.HTTPError as e:
                 if e.response is not None and e.response.status_code == 409:
@@ -1907,6 +1912,36 @@ def _delete_reload(route):
     return result
 
 
+def _check_delete_targets(view, part, client, batch):
+    """在任何一台解除訂閱前核對全部 Tag。預演、略過及只剩正式表的續作均不連線。"""
+    already_absent = set()
+    for item in part.items:
+        if view.cancelled:
+            break
+        tag = item["tag_name"]
+        row = batch[tag]
+        if row["stage"] in ("formal", "skip"):
+            continue
+        path = ".".join(filter(None, (item["channel_name"], item["device_name"], item["tag_groups"], tag)))
+        try:
+            payload = _kw_call_with_429_retry(
+                view, f"核對 {tag}",
+                lambda: client.get_tag(item["channel_name"], item["device_name"], tag, item["tag_groups"] or None))
+        except requests.HTTPError as exc:
+            if is_missing_tag(exc, tag):
+                # 上一次 DELETE 可能已送達，但未收到回應。僅已進入該階段的續作可略過。
+                if row.get("pending") and row["stage"] == "kepware":
+                    already_absent.add(tag)
+                    continue
+                raise DeleteError(f"{path} 找不到 Tag，請核對 Gateway 和群組階層") from exc
+            raise DeleteError(f"{path} 讀取失敗（HTTP {_http_status_of(exc)}）") from exc
+        except Exception as exc:
+            raise DeleteError(f"{path} 無法確認 Tag，請檢查連線與回應格式") from exc
+        if not tag_matches(payload, tag):
+            raise DeleteError(f"{path} 回傳的 Tag 名稱不符或資料不完整")
+    return already_absent
+
+
 def _delete_worker(parts, batch, sync_only):
     """每批獨立同步。所有 Gateway 都輪到、登入成功才解除訂閱，同一 Job 只 Reload 一次。"""
     condition = threading.Condition()
@@ -1916,21 +1951,28 @@ def _delete_worker(parts, batch, sync_only):
     def prepare(view, part):
         nonlocal arrived, failure
         client = None
-        login_error = ""
+        check_error = ""
+        already_absent = set()
         if any(batch[it["tag_name"]]["stage"] not in ("formal", "skip") for it in part.items):
             try:
                 cred = part.payload
                 client = KepwareGatewayClient(cred["url"], verify=cred.get("verify", True))
                 client.login(cred["user"], cred["password"])
             except Exception as exc:
-                login_error = (str(exc) if isinstance(exc, RuntimeError) else "") or type(exc).__name__
+                reason = (str(exc) if isinstance(exc, RuntimeError) else "") or type(exc).__name__
                 if cred["password"]:
-                    login_error = login_error.replace(cred["password"], "***")
+                    reason = reason.replace(cred["password"], "***")
+                check_error = f"{part.name} 登入失敗，整批未送出（{reason}）"
+            else:
+                try:
+                    already_absent = _check_delete_targets(view, part, client, batch)
+                except DeleteError as exc:
+                    check_error = f"{part.name} 下架前核對失敗，本次整批停止（{exc}）"
         # enqueue_many 在同一把鎖內登記整批，跨台等待不會與其他批次形成相反順序。
         with condition:
             arrived += 1
-            if login_error:
-                failure = f"{part.name} 登入失敗，整批未送出（{login_error}）"
+            if check_error and not failure:
+                failure = check_error
             if arrived == len(parts) and not failure and not view.cancelled:
                 try:
                     if parts[0].gateway_id is not None:
@@ -1959,16 +2001,16 @@ def _delete_worker(parts, batch, sync_only):
                     failure = "部分 Gateway 未能啟動，整批未送出"
             if failure:
                 raise DeleteError(failure)
-        return client
+        return client, already_absent
 
     def run(view, part):
-        client = None if view.params["dry_run"] else prepare(view, part)
-        return _kw_delete_worker(view, part, batch, client)
+        client, absent = (None, set()) if view.params["dry_run"] else prepare(view, part)
+        return _kw_delete_worker(view, part, batch, client, absent)
 
     return run
 
 
-def _kw_delete_worker(view, part, batch, client):
+def _kw_delete_worker(view, part, batch, client, already_absent):
     params = view.params
     dry_run = params["dry_run"]
     total = len(part.items)
@@ -1998,19 +2040,21 @@ def _kw_delete_worker(view, part, batch, client):
                 if row["stage"] in ("kepware", "formal"):
                     tag_delete.check_unsubscribed(pg_client, name)
                 if row["stage"] != "formal":
-                    called = True
-                    try:
-                        response = _kw_call_with_429_retry(
-                            view, f"刪除 {name}",
-                            lambda: client.delete_tag(item["channel_name"], item["device_name"], name,
-                                                      tag_group=item["tag_groups"] or None))
-                        if not isinstance(response, dict) or response.get("success") is not True:
-                            raise DeleteError("Kepware 未確認刪除成功，請核對後續作")
-                    except requests.HTTPError as exc:
-                        status = exc.response.status_code if exc.response is not None else "?"
-                        if status != 404:
-                            raise DeleteError(f"Kepware HTTP {status}")
-                        absent = True
+                    absent = name in already_absent
+                    if not absent:
+                        called = True
+                        try:
+                            response = _kw_call_with_429_retry(
+                                view, f"刪除 {name}",
+                                lambda: client.delete_tag(item["channel_name"], item["device_name"], name,
+                                                          tag_group=item["tag_groups"] or None))
+                            if not isinstance(response, dict) or response.get("success") is not True:
+                                raise DeleteError("Kepware 未確認刪除成功，請核對後續作")
+                        except requests.HTTPError as exc:
+                            status = exc.response.status_code if exc.response is not None else "?"
+                            if not is_missing_tag(exc, name):
+                                raise DeleteError(f"Kepware HTTP {status}")
+                            absent = True
                     if row["stage"] == "gateway_only":
                         row["stage"] = "done"
                     else:
@@ -2063,6 +2107,7 @@ async def kw_delete_batch(req: KwBatchDeleteRequest, request: Request,
         derived = tag_delete.derive_items(rows)
         if not req.dry_run:
             _check_batch("delete", len(derived))
+        tag_delete.load_locations(pg_client, derived)
         plan = _plan_gateway_parts(derived, req.gateway_id, req.kw_gw_url,
                                    req.kw_gw_username, req.kw_gw_password)
         batch = tag_delete.inspect_batch(pg_client, plan.parts, req.sync_only)
@@ -2266,7 +2311,7 @@ def _datatype_worker(view, part) -> dict:
                                         f"{data_type_label(actual)} → {data_type_label(expected)}")
             except requests.HTTPError as e:
                 status = _http_status_of(e)
-                if stage == "讀取" and status == 404:
+                if stage == "讀取" and (status == 404 or is_missing_tag(e, tag)):
                     fail_reason = "Kepware 上找不到此 Tag（channel/device/群組 是否與建點時一致？）"
                 else:
                     text = (e.response.text or "")[:200] if e.response is not None else str(e)

@@ -1,0 +1,1249 @@
+{
+  "product": "Kep It Simple",
+  "version": "四階層同步版",
+  "name": "使用者手冊",
+  "lead": "選擇流程或點選節點，查看點位設定與採集資料的去向。藍色實線表示管理操作，綠色虛線表示採集端的讀寫。",
+  "shortcuts": [
+    [
+      "upload",
+      "新增點位",
+      "從 CSV 匯入到訂閱",
+      "upload"
+    ],
+    [
+      "delete",
+      "同步刪除",
+      "先預演，再確認下架",
+      "delete"
+    ],
+    [
+      "help",
+      "疑難排解",
+      "依訊息查找處理方式",
+      "help"
+    ]
+  ],
+  "nodes": {
+    "ui": {
+      "x": 105,
+      "y": 92,
+      "icon": "screen",
+      "color": "#3566db",
+      "title": "WebUI",
+      "sub": "Vue 3 操作介面",
+      "body": "操作人員從瀏覽器上傳清單、核對推導結果，送出後追蹤任務。這份離線手冊不會呼叫現場系統。",
+      "page": "start"
+    },
+    "api": {
+      "x": 366,
+      "y": 92,
+      "icon": "server",
+      "color": "#225cdb",
+      "title": "應用服務",
+      "sub": "FastAPI · 任務佇列",
+      "body": "後端檢查權限及路由。同一台 Gateway 的任務依序執行，不同台可並行。重啟會清空記憶體中的任務。",
+      "page": "queue"
+    },
+    "gw": {
+      "x": 636,
+      "y": 92,
+      "icon": "box",
+      "color": "#7058cd",
+      "title": "Gateway",
+      "sub": "Kepware 管理 API",
+      "body": "每台 Gateway 有自己的網址與憑證。系統透過它取得 Channel 結構、建點、設定 Scale 和刪除 Tag。",
+      "page": "sync"
+    },
+    "kw": {
+      "x": 894,
+      "y": 92,
+      "icon": "server",
+      "color": "#7953cc",
+      "title": "Kepware",
+      "sub": "Channel · Device · Tag",
+      "body": "Tag 的 Address 指向感測器。Collector 透過 OPC UA 訂閱該 Tag 的完整路徑，兩者用途不同。",
+      "page": "kw"
+    },
+    "pg": {
+      "x": 105,
+      "y": 294,
+      "icon": "db",
+      "color": "#356aca",
+      "title": "WebUI 主庫",
+      "sub": "PostgreSQL",
+      "body": "保存暫存列、正式 tags、Gateway 結構快取、廠區對應、Job 設定與未完成的下架進度。查詢頁讀取這裡的正式表。",
+      "page": "query"
+    },
+    "db": {
+      "x": 366,
+      "y": 294,
+      "icon": "db",
+      "color": "#048f87",
+      "title": "Collector DB",
+      "sub": "訂閱設定與對應表",
+      "body": "這裡的 tags 存放訂閱點。以 target_table 查 table_endpoint_map，取得 endpoint_id，再對應 WebUI 設定的 Primary Job。",
+      "page": "pg"
+    },
+    "job": {
+      "x": 636,
+      "y": 294,
+      "icon": "job",
+      "color": "#058876",
+      "title": "Collector Job",
+      "sub": "訂閱與轉拋",
+      "body": "Job 依自己的 Endpoint 載入訂閱，從 Kepware 讀取數值並寫入目標表。Reload 只要求重新載入設定，實際採集仍需確認最新資料時間。",
+      "page": "reload"
+    },
+    "target": {
+      "x": 894,
+      "y": 294,
+      "icon": "chart",
+      "color": "#118c88",
+      "title": "採集目標表",
+      "sub": "target_table",
+      "body": "實際表名依現場設定。下架會刪除訂閱和正式列，保留歷史採集值。圖中以邏輯功能區分，不代表一定使用獨立主機。",
+      "page": "delete"
+    }
+  },
+  "edges": [
+    {
+      "from": "ui",
+      "to": "api",
+      "path": "M173 80H293",
+      "x": 233,
+      "y": 67,
+      "label": "操作請求",
+      "data": false
+    },
+    {
+      "from": "api",
+      "to": "gw",
+      "path": "M439 80H566",
+      "x": 502,
+      "y": 67,
+      "label": "設定與同步",
+      "data": false
+    },
+    {
+      "from": "gw",
+      "to": "kw",
+      "path": "M703 80H823",
+      "x": 763,
+      "y": 67,
+      "label": "管理點位",
+      "data": false
+    },
+    {
+      "from": "api",
+      "to": "pg",
+      "path": "M293 104H249Q236 104 236 117V266Q236 281 221 281H179",
+      "x": 235,
+      "y": 204,
+      "label": "暫存與正式表",
+      "data": false
+    },
+    {
+      "from": "api",
+      "to": "db",
+      "path": "M366 157V222",
+      "x": 366,
+      "y": 197,
+      "label": "訂閱設定",
+      "data": false
+    },
+    {
+      "from": "api",
+      "to": "job",
+      "path": "M439 104H488Q501 104 501 117V250Q501 263 515 263H565",
+      "x": 501,
+      "y": 204,
+      "label": "Reload",
+      "data": false
+    },
+    {
+      "from": "job",
+      "to": "db",
+      "path": "M565 289H439",
+      "x": 502,
+      "y": 314,
+      "label": "讀取清單",
+      "data": true
+    },
+    {
+      "from": "job",
+      "to": "kw",
+      "path": "M707 268H754Q767 268 767 255V117Q767 104 781 104H823",
+      "x": 766,
+      "y": 202,
+      "label": "OPC UA 訂閱",
+      "data": true
+    },
+    {
+      "from": "job",
+      "to": "target",
+      "path": "M707 297H819",
+      "x": 763,
+      "y": 324,
+      "label": "寫入數值",
+      "data": true
+    }
+  ],
+  "flows": [
+    {
+      "title": "全部",
+      "caption": "兩條路徑，各有一張對應表",
+      "body": "Gateway 決定在哪台設備管理 Tag。Collector Job 由目標表與 Endpoint 決定，兩者分開設定。",
+      "edges": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "page": "settings"
+    },
+    {
+      "title": "建點",
+      "caption": "從 CSV 建立 Tag",
+      "body": "匯入暫存表後核對 Gateway 和感測器地址，建點成功再寫入正式表與訂閱設定。需要換算的點另執行 Scale。",
+      "edges": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "page": "upload"
+    },
+    {
+      "title": "資料採集",
+      "caption": "由 Job 讀取設定和訂閱點位",
+      "body": "管理服務發送 Reload。Job 讀取 Collector DB，向 Kepware 訂閱，將數值寫入目標表。",
+      "edges": [
+        5,
+        6,
+        7,
+        8
+      ],
+      "page": "reload"
+    },
+    {
+      "title": "同步刪除",
+      "caption": "先解除訂閱，再移除 Tag",
+      "body": "預演確認後先讀回 Tag。全批核對通過才解除訂閱並按 Job 重載，再刪除 Kepware Tag 與正式列。歷史採集值保留。",
+      "edges": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "page": "delete"
+    }
+  ],
+  "pages": [
+    {
+      "id": "start",
+      "nav": "快速開始",
+      "title": "第一次使用 Kep It Simple",
+      "lead": "先決定要做的事。既有點位可以直接進入刪除流程，無須重跑匯入或建點。",
+      "icon": "book",
+      "num": null,
+      "section": "手冊導覽",
+      "links": [
+        "sync",
+        "upload",
+        "delete"
+      ],
+      "blocks": [
+        [
+          "table",
+          "從哪裡開始",
+          [
+            [
+              "我要做什麼",
+              "操作入口",
+              "完成時看哪裡"
+            ],
+            [
+              "新增點位",
+              "匯入 → CSV 上傳，依序操作 1 至 6",
+              "建點與 PG 成功、需要的 Scale 已設定、Job 已重載並有新值"
+            ],
+            [
+              "移除點位",
+              "先同步 Gateway 結構 → 刪除 → 預演刪除",
+              "逐列核對 Collector、Reload、Kepware、PG 正式表"
+            ],
+            [
+              "查既有設定",
+              "查詢 → Tag Name → 等於",
+              "核對正式表位址與廠區，另查實際訂閱狀態"
+            ],
+            [
+              "找失敗原因",
+              "疑難排解或按 Ctrl K 搜尋錯誤代碼",
+              "記下任務 ID、失敗階段與原始提示"
+            ]
+          ]
+        ],
+        [
+          "steps",
+          "登入與登出",
+          [
+            "開啟管理員提供的 WebUI 網址，在「登入主控台」輸入個人帳號與密碼。",
+            "需要改密碼時，按右上角使用者旁的齒輪，填目前密碼、新密碼及確認新密碼，再按「確認修改」。",
+            "記錄任務結果後按右上角「登出」。關閉頁面或登出不會取消已送出的工作。"
+          ]
+        ],
+        [
+          "table",
+          "帳號可以做什麼",
+          [
+            [
+              "角色",
+              "主要操作"
+            ],
+            [
+              "user",
+              "查看暫存表、正式表查詢與匯出、操作歷史。"
+            ],
+            [
+              "operator",
+              "另可匯入、建點、同步結構、寫入 PG、設定 Scale、重載、下架與執行 IO Map。"
+            ],
+            [
+              "admin",
+              "另可管理帳號、Gateway、廠區路由、Collector Job、暫存列及操作日誌。"
+            ]
+          ]
+        ],
+        [
+          "warn",
+          "首次操作先核對範圍",
+          "暫存表由多人共用。步驟列的勾號只表示目前切到後面的步驟。請看各階段的任務摘要與狀態欄確認結果。"
+        ],
+        [
+          "note",
+          "關於這份手冊",
+          "適用於支援四階層同步及下架前核對的 WebUI。畫面取自隔離測試環境，Gateway 和 Job 使用模擬服務。按圖放大，按 Esc 關閉。核對清單只保留到重整或關閉手冊，所有操作都不會傳到系統。"
+        ]
+      ]
+    },
+    {
+      "id": "sync",
+      "nav": "同步 Gateway",
+      "title": "同步 Gateway 結構",
+      "lead": "只想刪除既有點位時，從這裡開始。同步會更新 WebUI 的結構快取，無須上傳建點清單。",
+      "icon": "sync",
+      "num": null,
+      "section": "手冊導覽",
+      "links": [
+        "delete",
+        "kw",
+        "help"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "取得每台 Gateway 的 Channel 清單",
+          [
+            "開啟「匯入」，直接點第 3 步「Kepware 建點」。",
+            "Gateway 選「自動」，按「同步全部 Gateway」。只更新指定的一台時，選該台再按「同步結構」。",
+            "每台完成後展開「查看 Channel 清單」，確認實際名稱，例如 `K61P1WWWT`。ch、dev、grp 依序為 Channel、Device、群組數量。",
+            "回到「刪除」按「預演刪除」，或回到建點、Scale 重新推導。檢查畫面顯示的實際 Gateway。"
+          ]
+        ],
+        [
+          "image",
+          "圖 01　自動模式會逐台同步。只做同步時不用按「執行建點」。",
+          "images/sync.png"
+        ],
+        [
+          "warn",
+          "升級後先重新同步每台",
+          "若先前只看到 data、message、success，請確認已升級並重新同步。0 個 Channel、群組讀取失敗或格式異常時會保留原快取。舊資料可能已過期，先排除原因再送出作業。"
+        ],
+        [
+          "table",
+          "自動路由如何判斷",
+          [
+            [
+              "作業",
+              "多台 Gateway 時的依據"
+            ],
+            [
+              "建點、Scale",
+              "比對 Channel 和廠區對應。先查棟別 site，未命中才查園區 zone。重名時只會選擇對應表指定且含該 Channel 的台。未指定或指向其他台時會擋下重名列。"
+            ],
+            [
+              "刪除",
+              "比對 CSV type 的第一段 Channel 和主庫正式表同名點的 site、zone。沒有正式列時只能依 Channel 判定。名稱區分大小寫。"
+            ],
+            [
+              "指定單台",
+              "只處理已判定歸屬該台的列。指定 Gateway 不能強制通過未知或衝突的路由。"
+            ]
+          ]
+        ],
+        [
+          "warn",
+          "同步後仍要檢查",
+          "第 3 步、第 5 步與刪除頁共用 Gateway 選擇。只有一台 Gateway 時系統直接選該台，仍須核對實際路徑。頂欄 OFFLINE 未必反映即時連線，請以「設定」的「測試」和同步結果交叉確認。"
+        ]
+      ]
+    },
+    {
+      "id": "upload",
+      "nav": "CSV 上傳",
+      "title": "準備並匯入點位清單",
+      "lead": "匯入 → 第 1 步「CSV 上傳」。先用一筆經授權的測試點確認欄位與地址，範例內容請勿直接送到正式環境。",
+      "icon": "file",
+      "num": "01",
+      "section": "匯入流程",
+      "links": [
+        "staging",
+        "io"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "上傳與暫存",
+          [
+            "使用逗號分隔 CSV，建議存成 UTF-8 BOM。欄位有逗號時用雙引號包住，確認 Excel 沒有改寫地址或前導零。",
+            "拖曳檔案或按「點擊選擇檔案」。核對檔名、筆數、辨識出的欄名和前 10 筆。資料錯位時按「重新選擇」。",
+            "按「匯入暫存表」，記錄新增、略過、錯誤筆數。接著切到「暫存表」確認。"
+          ]
+        ],
+        [
+          "image",
+          "圖 02　上傳預覽。匯入暫存表後才會建立待處理資料。",
+          "images/upload.png"
+        ],
+        [
+          "csv",
+          "example_import.csv",
+          "Site,System,SCADA Node Name,Tag Name,I/O DEVICE,I/O ADDRESS,SCALE Enabled,Raw Low,Raw High,Scaled Low,Scaled High,Scan Group,Unit\nDEMO1,PMS,DEMO1PMS,DEMO_3F_PMS_T1,OPC,DEMO.SENSOR.VALUE,NO,,,,,high_freq,KW"
+        ],
+        [
+          "table",
+          "常用欄位",
+          [
+            [
+              "CSV 欄名",
+              "填法與檢查"
+            ],
+            [
+              "Site / System",
+              "棟別與系統，例如 `K61P1`、`PMS`。"
+            ],
+            [
+              "SCADA Node Name",
+              "節點名稱，例如 `K61P1PMS`。請與現場 Channel 核對。"
+            ],
+            [
+              "Tag Name",
+              "完整且唯一的 Tag 名稱。空白或已在暫存表出現會略過。"
+            ],
+            [
+              "I/O DEVICE / I/O ADDRESS",
+              "驅動類型與感測器實際地址，不要加上 Channel 或 Tag Name。"
+            ],
+            [
+              "SCALE Enabled",
+              "填 YES 或 NO。YES 需提供 Raw Low、Raw High、Scaled Low、Scaled High 四個數字。"
+            ],
+            [
+              "Scan Group / Unit",
+              "訂閱群組填 `high_freq` 或 `low_freq`。單位可留空後再確認。"
+            ],
+            [
+              "device_profile",
+              "選填。匯入若指定此欄，使用連字號格式，例如 `K61P1PMS-PMS-3F-PMS`。句點格式的支援範圍是刪除清單。"
+            ]
+          ]
+        ],
+        [
+          "note",
+          "檔案限制",
+          "預設每檔最多 10 MB、50,000 筆，實際上限依站台設定。建點與下架另有單次處理上限。"
+        ]
+      ]
+    },
+    {
+      "id": "staging",
+      "nav": "暫存表",
+      "title": "確認待處理的點位",
+      "lead": "匯入 → 第 2 步「暫存表」。三個狀態條件會同時生效，先只篩需要檢查的那一欄。",
+      "icon": "file",
+      "num": "02",
+      "section": "匯入流程",
+      "links": [
+        "kw",
+        "help"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "只看尚未建點的資料",
+          [
+            "按「重新載入」，把建點狀態設為 `pending`，PG 狀態與 Scale 狀態都選「全部」。",
+            "查看筆數、Tag Name 與三個狀態。若有總數卻沒有明細，回到第 1 頁，再重新載入並核對篩選。",
+            "確認所有待處理點均屬本次作業，再到下一步推導。"
+          ]
+        ],
+        [
+          "image",
+          "圖 03　暫存表的三個狀態獨立記錄。",
+          "images/staging.png"
+        ],
+        [
+          "table",
+          "狀態判讀",
+          [
+            [
+              "狀態",
+              "代表意義"
+            ],
+            [
+              "pending",
+              "此階段待處理。失敗、擋下或未啟用 Scale 的點也可能維持此狀態。"
+            ],
+            [
+              "done",
+              "該階段已完成。PG 完成不代表已送出 Reload。"
+            ],
+            [
+              "skip",
+              "此階段記錄為略過。請對照來源設定和任務結果，勿當成已完成。"
+            ]
+          ]
+        ],
+        [
+          "warn",
+          "勾選列只用於暫存管理",
+          "勾選不會限制第 3、4、5 步的執行範圍。相同 Tag Name 重新匯入不會覆寫暫存列。要更正請由管理員確認無執行中任務，僅移除需修正的暫存列再重匯。「清空暫存表」會影響所有使用者，無法移除現場 Tag。"
+        ]
+      ]
+    },
+    {
+      "id": "kw",
+      "nav": "Kepware 建點",
+      "title": "核對地址並建立 Tag",
+      "lead": "匯入 → 第 3 步「Kepware 建點」。先同步結構，再按「推導欄位」。建點會處理符合條件的待建點資料。",
+      "icon": "file",
+      "num": "03",
+      "section": "匯入流程",
+      "links": [
+        "pg",
+        "sync",
+        "queue"
+      ],
+      "blocks": [
+        [
+          "image",
+          "圖 04　推導時先核對 Gateway、群組與感測器地址。寬表可左右捲動。",
+          "images/kw.png"
+        ],
+        [
+          "steps",
+          "建點前後要做的事",
+          [
+            "檢查每台預計送出的筆數。「將略過」不在本次執行範圍，無法判斷或衝突的列先排查。",
+            "核對 Channel、Device、Groups、Data Type。`+G` 表示執行時會嘗試建立缺少的群組。缺 Channel 或 Device 時先請管理員查明，不會自動建立。",
+            "修改後按「儲存覆寫」，重新推導再檢查。清空 Groups 會指向 Device 根目錄。未儲存的修改不會套用。",
+            "按「執行建點」，核對確認視窗中的數量和 Gateway。等待任務結束，檢查分台結果及未套用屬性提示，再到暫存表確認建點為 done。"
+          ]
+        ],
+        [
+          "table",
+          "以 K61 電錶為例",
+          [
+            [
+              "位置",
+              "應看到的值"
+            ],
+            [
+              "Tag Name",
+              "`K61_3F_PMSH_NC1_HV_203_PM_KWH_LO`"
+            ],
+            [
+              "Kepware 路徑",
+              "`K61P1PMS` → `PMS` → `3F.PMS`"
+            ],
+            [
+              "CSV 感測器",
+              "`K61_3F_CUB_PM.NC1_HV_203.KWH_LO`"
+            ],
+            [
+              "第 3 步 Address",
+              "`ns=2;s=K61_3F_CUB_PM.NC1_HV_203.KWH_LO`"
+            ],
+            [
+              "第 4 步 Job 地址",
+              "`ns=2;s=K61P1PMS.PMS.3F.PMS.K61_3F_PMSH_NC1_HV_203_PM_KWH_LO`"
+            ]
+          ]
+        ],
+        [
+          "note",
+          "驅動與型態",
+          "OPC、OPC-UA、IGS 只補一次 `ns=2;s=`，不會替你移除已填錯的路徑。IFIX-OPC 目前保留原 I/O 地址，現場規則仍待核對。Float 為預設型態，標為「未驗證」的編號請先核實。"
+        ]
+      ]
+    },
+    {
+      "id": "pg",
+      "nav": "PG Import",
+      "title": "寫入正式表與 Collector",
+      "lead": "匯入 → 第 4 步「PG Import」。先確認本批已完成建點，按「推導 PG 欄位」核對兩個資料庫的寫入內容。",
+      "icon": "file",
+      "num": "04",
+      "section": "匯入流程",
+      "links": [
+        "scale",
+        "settings",
+        "help"
+      ],
+      "blocks": [
+        [
+          "warn",
+          "檢查所有待寫入列",
+          "這一步按 `pg_status=pending` 選取，範圍可能包含其他 Gateway 或尚未建點的資料。第 2 步的勾選和第 3 步的 Gateway 選擇不會縮小範圍。遇到不屬於本批的資料，先與其他操作人員確認。"
+        ],
+        [
+          "image",
+          "圖 05　左右捲動核對目標表、Job 與訂閱設定。",
+          "images/pg.png"
+        ],
+        [
+          "table",
+          "各欄位如何決定",
+          [
+            [
+              "欄位",
+              "操作與判讀"
+            ],
+            [
+              "目標表 target_table",
+              "優先查「目標表對照（TB Profile）」。找不到對照時，先核對系統推測的表名，必要時手填正確目標表，例如 `Zone6_K61_PMS`。留空無法寫入。"
+            ],
+            [
+              "Endpoint / Collector Job",
+              "以目標表查 `table_endpoint_map` 取得 endpoint_id，對應到啟用的 Primary Job。未對應時畫面可能仍允許寫入，建議先補齊再繼續，避免無法 Reload。"
+            ],
+            [
+              "訂閱群組 scan_group",
+              "預設 `high_freq`，也可選 `low_freq`。各群組秒數由現場 Job 設定。僅在全批相同時使用「套用至全部」。"
+            ],
+            [
+              "單位 unit",
+              "選填。核對 CSV 或單位對照帶出的值，例如 KWH。"
+            ],
+            [
+              "地址",
+              "正式表 `tags.address` 取原始感測器地址。Collector `tags.tag_address` 由 `ns=2;s=`、Channel、Device、群組和 Tag Name 組成。請與第 3 步的 K61 案例比對。"
+            ]
+          ]
+        ],
+        [
+          "note",
+          "手動指定目標表的影響",
+          "此處修改的是 Collector 的 target_table。正式表的 tablename 不會跟著修改，也不會建立永久對照。重新推導後要再次檢查手動值。"
+        ],
+        [
+          "steps",
+          "執行與驗收",
+          [
+            "確認預計筆數、目標表、Endpoint 和 Job，再按「執行寫入」。",
+            "分別查看正式表與 Collector 的成功、失敗數及逐筆錯誤。即使正式表成功，Collector 失敗的列仍可能是 pending。",
+            "修正後僅針對仍待處理的資料重新推導，核對清單再送出。記下成功點位所屬的 Job，供第 6 步核對。"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "scale",
+      "nav": "Scale 設定",
+      "title": "設定數值換算",
+      "lead": "匯入 → 第 5 步「Scale 設定」。沒有啟用換算的點位可直接前往第 6 步。",
+      "icon": "file",
+      "num": "05",
+      "section": "匯入流程",
+      "links": [
+        "reload",
+        "kw",
+        "help"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "套用線性換算",
+          [
+            "選擇 Gateway，按「推導 Scale」。確認只列出需要換算的點位，並核對先前建點的位置。",
+            "核對 Raw Low、Raw High、Scaled Low、Scaled High 四個數值。原始範圍上下限不可相等。例如原始值 0 至 1000 換算為 0 至 100，原始值 500 應顯示為 50。",
+            "按「執行 Scale」，等候任務結束。核對成功筆數、錯誤及 `not_applied` 提示，並在現場確認實際縮放結果。"
+          ]
+        ],
+        [
+          "image",
+          "圖 06　Scale 作業區只處理有啟用換算的點。",
+          "images/scale.png"
+        ],
+        [
+          "note",
+          "SCALE Enabled 填 NO",
+          "這些點不會進入 Scale 作業區。暫存表可能仍顯示 Scale pending，無須為了消除這個狀態而執行換算。"
+        ]
+      ]
+    },
+    {
+      "id": "reload",
+      "nav": "Collector",
+      "title": "讓 Job 重新讀取訂閱",
+      "lead": "匯入 → 第 6 步「Collector」。寫入設定後需通知負責的 Job 重讀清單。一次 Reload 會影響該 Job 的整份訂閱。",
+      "icon": "file",
+      "num": "06",
+      "section": "匯入流程",
+      "links": [
+        "query",
+        "queue",
+        "settings",
+        "help"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "核對範圍再重載",
+          [
+            "按「測試 Collector DB」檢查資料庫連線，按「更新清單」查看各 Job。資料庫連線成功仍需確認 Reload 服務可用。",
+            "本次第 4 步成功的點位會依目標表找出並預選對應的啟用中 Primary。每台 Job 只需呼叫一次。重新開網頁後，請依之前記錄手動選取。",
+            "比對「本次點位」和 Job 的總點數。確認所選範圍，按「Reload 已選取」或該列「Reload」。舊版單一 Job 模式請核對實際目標。",
+            "逐台確認回應。若失敗先查該台的連線與操作日誌，確認服務端未完成後再按「重試」。無須重新建點。"
+          ]
+        ],
+        [
+          "image",
+          "圖 07　逐台查看 Reload 結果，勿以清單總數當作本批新增數。",
+          "images/reload.png"
+        ],
+        [
+          "check",
+          "完成新增前核對",
+          [
+            "暫存表的建點與 PG 都已完成。",
+            "有換算需求的點已套用 Scale，未套用的屬性已確認。",
+            "所有受影響的 Job 都已 Reload 成功，未對應的列已處理。",
+            "請值班人員在目標表確認最新時間與實際數值。若資料未更新，核對 Job 地址、訂閱群組與現場值。"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "delete",
+      "nav": "同步刪除",
+      "title": "預演與同步刪除點位",
+      "lead": "已有點位可直接下架。先同步 Gateway 結構，再用雙欄 CSV 預演。正式送出後會實際刪除訂閱、Kepware Tag 和 PG 正式列。",
+      "icon": "delete",
+      "num": null,
+      "section": "操作與管理",
+      "links": [
+        "sync",
+        "help",
+        "queue",
+        "query"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "只做預演時停在第 3 項",
+          [
+            "到「匯入」第 3 步選「自動」，按「同步全部 Gateway」，逐台確認 ch 數。無須按「執行建點」。",
+            "到「刪除」按「下載 CSV 範例」。填妥後上傳，每列一個點。若用下方示範檔，需先換成已核准的資料。",
+            "按「預演刪除」。預演查詢結構快取和資料庫，不會連到現場執行刪除，也無法證明 Kepware 上真的有這個 Tag。"
+          ]
+        ],
+        [
+          "csv",
+          "example_delete.csv",
+          "name,type\nDEMO_B1F_WWWT_T1,DEMO1WWWT.WWWT.B1F.WWWT"
+        ],
+        [
+          "table",
+          "以 K61 為例",
+          [
+            [
+              "欄名",
+              "填入內容"
+            ],
+            [
+              "name 或 TAGNAME",
+              "`K61_B1F_WWWT_COD_TK302`，只填 Tag Name。"
+            ],
+            [
+              "type 或 DEVICE PROFILE",
+              "`K61P1WWWT.WWWT.B1F.WWWT`，依序為 Channel、Device、群組 B1F、子群組 WWWT。也接受 `K61P1WWWT-WWWT-B1F-WWWT`。不要加 `ns=2;s=`、感測器地址或尾端 Tag Name。"
+            ]
+          ]
+        ],
+        [
+          "code",
+          "K61 的四階層路徑",
+          "K61P1WWWT  (Channel)\n└─ WWWT  (Device)\n   └─ B1F  (Group)\n      └─ WWWT  (Group)\n         └─ K61_B1F_WWWT_COD_TK302  (Tag)"
+        ],
+        [
+          "note",
+          "欄位分隔方式",
+          "CSV 使用句點或舊版連字號。系統會自動將 Gateway 的 tag_group 轉成 `B1F/WWWT`。Collector 的 tag_address 保持句點格式，不要手動改成斜線。"
+        ],
+        [
+          "image",
+          "圖 08　兩筆 K61 在預演時回報 unrouted，這次請求尚未送到 Gateway。",
+          "images/error.png"
+        ],
+        [
+          "warn",
+          "若看到 HTTP 400 與「找不到 channel」",
+          "先看圖 01，確認清單有 `K61P1WWWT`。若兩台都有，核對「查詢」中的正式表棟別與園區，再由管理員確認對應表。棟別填 `K61P1`，Channel 填在 CSV 的 type 第一段。"
+        ],
+        [
+          "image",
+          "圖 09　測試環境同步後的預演。現場仍須核對每列結果。",
+          "images/delete.png"
+        ],
+        [
+          "check",
+          "確認前逐項核對",
+          [
+            "預演的可執行筆數符合下架清單，已逐筆查看略過或阻擋原因。",
+            "Gateway、Channel、Device、群組與 Tag 完整相符。",
+            "目標表、Endpoint 與 Job 都正確，且已確認重載時機。",
+            "已留存原始 CSV 與必要的點位設定，並取得實際下架授權。"
+          ]
+        ],
+        [
+          "warn",
+          "正式執行無法自動復原",
+          "按「確認同步刪除」後系統先到各台 Gateway 讀取 Tag，整批核對成功才開始解除訂閱。核對失敗時先查路徑與權限。中斷後已完成的階段不會自動復原。下架會自動 Reload，保留歷史採集值和暫存列。"
+        ],
+        [
+          "table",
+          "中斷後，保留原檔重新預演並核對續作階段",
+          [
+            [
+              "順序",
+              "已發生的事與處理方式"
+            ],
+            [
+              "1　Collector",
+              "實際刪除訂閱列。若兩邊資料庫都查無資料會略過。僅有正式列且沒有續作紀錄時會擋下，請管理員查明。"
+            ],
+            [
+              "2　Reload",
+              "每個涉及的 Job 合併重載。失敗時訂閱列可能已刪，Kepware 與正式列保留。先查 Job 回應，再用原檔預演續作。"
+            ],
+            [
+              "3　Kepware",
+              "重載成功才移除 Tag。一般 HTTP 404 或 500 無法確認結果，先查任務及 Gateway。只有已進入 Kepware 刪除階段且明確收到該 Tag 不存在的回應時，才可按已不存在處理。"
+            ],
+            [
+              "4　PG 正式表",
+              "最後移除正式列。若只剩這步失敗，重新預演應只續作正式表。完成後回「查詢」核對。"
+            ]
+          ]
+        ],
+        [
+          "note",
+          "若取消、斷線或不確定進度",
+          "先到作業佇列看任務是否仍在執行。結束後用原本的 CSV、相同路徑重新預演，依續作紀錄檢查剩餘動作。若階段或對象不符，停止並交管理員查明。"
+        ]
+      ]
+    },
+    {
+      "id": "query",
+      "nav": "正式表查詢",
+      "title": "查詢與匯出正式點位",
+      "lead": "切到「查詢」，使用「Tags 正式表查詢」核對新增或下架結果。",
+      "icon": "search",
+      "num": null,
+      "section": "操作與管理",
+      "links": [
+        "delete",
+        "pg",
+        "help"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "精確找一筆點位",
+          [
+            "欄位選 Tag Name，運算選「等於」，輸入完整名稱。只有部分名稱時改用「包含」。",
+            "需要縮小條件時按「加條件」，用 AND 限制為同時符合，OR 表示任一符合，最多 6 組。執行查詢。",
+            "確認回傳的棟別、系統和地址。需要留存時按「匯出 CSV」，妥善保管檔案。"
+          ]
+        ],
+        [
+          "image",
+          "圖 10　用完整 Tag Name 查詢正式表。",
+          "images/query.png"
+        ],
+        [
+          "note",
+          "查詢結果的範圍",
+          "正式表查得到點位，仍需到 Kepware 核對 Tag，並由負責人確認 Collector 訂閱與最新採集時間。查無資料時也請先移除其他條件再試。"
+        ]
+      ]
+    },
+    {
+      "id": "io",
+      "nav": "IO Map",
+      "title": "合併 IO List 與 iFIX 資料",
+      "lead": "需要補齊 IO 資料時先使用「IO Map」。輸出的檔案可供核對，匯入前仍須確認欄名與資料。",
+      "icon": "list",
+      "num": null,
+      "section": "操作與管理",
+      "links": [
+        "upload",
+        "help"
+      ],
+      "blocks": [
+        [
+          "steps",
+          "建立對照結果",
+          [
+            "A 檔上傳 IO List CSV，確認有 `Tag Name` 欄位。",
+            "B 檔上傳 iFIX 匯出檔（.csv 或 .txt），保留以 `!` 開頭、含 `A_TAG` 的欄名列。",
+            "按「執行 Mapping」，查看匹配數與前 50 筆，按「下載結果」檢查整份資料。"
+          ]
+        ],
+        [
+          "warn",
+          "注意重複與未匹配",
+          "比對時忽略英文字母大小寫和首尾空白。B 檔同名以最後一筆為準，A 檔未匹配的列仍保留。請檢查重複名稱及空白地址後再使用。"
+        ]
+      ]
+    },
+    {
+      "id": "queue",
+      "nav": "佇列與歷史",
+      "title": "追蹤任務與處理中斷",
+      "lead": "在建點、Scale 或刪除頁查看作業佇列。離開頁面後先查任務進度，避免重複送出。",
+      "icon": "clock",
+      "num": null,
+      "section": "操作與管理",
+      "links": [
+        "delete",
+        "reload",
+        "help"
+      ],
+      "blocks": [
+        [
+          "table",
+          "如何判讀工作狀態",
+          [
+            [
+              "情況",
+              "處理方式"
+            ],
+            [
+              "等待中",
+              "同一台 Gateway 依序執行，不同台可同時執行。佇列約每 2 秒更新。預設每台上限 5 個工作。"
+            ],
+            [
+              "執行中",
+              "逐台查看進度。預設每筆約隔 1.1 秒，每批 50 筆後暫停約 5 秒，實際時間會受設備回應影響。"
+            ],
+            [
+              "按下取消",
+              "取消會影響整個任務。等待目前的請求完成，再核對各台已執行的列。取消不會回復已完成的變更。"
+            ],
+            [
+              "完成或部分失敗",
+              "展開逐列結果，記下未完成的點與錯誤。到「歷史」核對執行時間、任務 ID 與摘要。預演也可能有紀錄，僅看歷史筆數無法確認是否正式刪除。"
+            ]
+          ]
+        ],
+        [
+          "check",
+          "交給管理員的資訊",
+          [
+            "記下操作時間、操作頁面、預演或正式執行、任務 ID。",
+            "提供 Gateway 名稱、Channel、遮罩後的 Tag Name、目標表與 Job 名稱。",
+            "保留 HTTP 狀態碼、完整錯誤與各階段成功筆數。截圖前遮蔽密碼、Token、連線字串與敏感資料。"
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "settings",
+      "nav": "設定與對應表",
+      "title": "設定 Gateway 與 Collector Job",
+      "lead": "先確認權限。Gateway 決定往哪台 Kepware 管理點位，Collector Job 則決定哪個服務要重讀訂閱。",
+      "icon": "settings",
+      "num": null,
+      "section": "操作與管理",
+      "links": [
+        "sync",
+        "pg",
+        "reload",
+        "help"
+      ],
+      "blocks": [
+        [
+          "table",
+          "先找需要調整的對應",
+          [
+            [
+              "要處理的問題",
+              "從哪裡設定"
+            ],
+            [
+              "建點、Scale、刪除的歸屬",
+              "在「設定」的 Gateway 對應表設定 site 或 zone，按「儲存對應」。針對重名 Channel，請選擇實際負責該廠棟的台。"
+            ],
+            [
+              "目標表或單位未帶出",
+              "「PG 連線 & 參照表」→「目標表對照（TB Profile）」或「單位對照」，核對後按「儲存對照」，回到第 4 步重新推導。"
+            ],
+            [
+              "目標表沒有 Endpoint",
+              "請資料庫管理員核對 `table_endpoint_map` 的 `target_table` 與 `endpoint_id`。例如 `zone1_k3b_pms` 對到 `kep179`，以現場設定為準。"
+            ],
+            [
+              "有 Endpoint 卻沒有可用 Job",
+              "「Collector Job 管理」核對 Endpoint ID、Primary 與啟用狀態。Job 環境設定、資料表和 WebUI 的 Endpoint ID 要完全相同。"
+            ]
+          ]
+        ],
+        [
+          "steps",
+          "管理員新增與驗證",
+          [
+            "「Kepware Gateway 管理」按「新增 Gateway」，依現場資料填寫並儲存，按「測試」。回第 3 步同步全部 Gateway，再確認結構。",
+            "「Collector Job 管理」按「新增 Job」，填 Job 名稱、Endpoint ID、該 Job 的 Reload URL 與 Reload Token。範例網址 `http://job.example.test:8777/reload` 僅示意格式。",
+            "確認角色 Primary 或 Standby 與啟用狀態，按「儲存 Job」。日常重載選啟用中的 Primary，勿假設備援會自動接手。",
+            "回第 4 步重新推導，檢查 Endpoint 和 Job。第 6 步按「更新清單」，待有實際重載需求再送出。"
+          ]
+        ],
+        [
+          "image",
+          "圖 11　每個 Collector Job 分別設定 Endpoint ID、角色與 Reload URL。",
+          "images/jobs.png"
+        ],
+        [
+          "warn",
+          "帳號與密鑰",
+          "「使用者管理」依職務分派權限。編輯 Job 時留空可沿用原 Token，變更 URL 時需重新輸入。勿在 CSV、截圖或問題回報中填入密鑰。"
+        ],
+        [
+          "note",
+          "查詢重載紀錄",
+          "管理員到「設定」→「操作日誌」→「只看 Reload」核對第 6 步的手動請求。刪除觸發的重載請先看該刪除任務的階段與錯誤。"
+        ]
+      ]
+    }
+  ],
+  "issues": [
+    {
+      "group": "刪除",
+      "symptom": "預演 HTTP 400 · unrouted 找不到 channel",
+      "cause": "若顯示「全部 2 筆都無法判斷所屬 Gateway」，本次沒有送出任何資料。系統尚未進入 Job 重載。",
+      "steps": [
+        "查 type 第一段是否與現場 Channel 一致，例如 `K61P1WWWT`。用「查詢」確認正式表同名列的 site 和 zone。",
+        "到匯入第 3 步選「自動」，按「同步全部 Gateway」，記下每台的 ch 數和錯誤。回「刪除」用原檔重新預演。",
+        "如有重名，請管理員確認 Site 或 Zone 指向其中一台。若清單看不到目標 Channel，核對連線目標和權限。"
+      ],
+      "page": "sync"
+    },
+    {
+      "group": "刪除",
+      "symptom": "下架前核對失敗，找不到 Tag 或名稱不符",
+      "cause": "預演只讀資料庫。正式執行才會讀取各台的 Tag，若任一筆核對失敗，本次整批停止。",
+      "steps": [
+        "查看錯誤列的 Gateway 及完整路徑，確認 B1F 和 WWWT 是兩層群組。",
+        "請管理員確認帳號可讀取該 Tag。保留原始清單，修正後重新預演。續作時另核對前次已完成的階段。"
+      ],
+      "page": "delete"
+    },
+    {
+      "group": "刪除",
+      "symptom": "顯示沒有對應資料、略過或只找到正式列",
+      "cause": "通過 Gateway 判定後，仍需比對資料庫中的完整路徑和訂閱。",
+      "steps": [
+        "檢查 CSV 為 `name,type` 或 `TAGNAME,DEVICE PROFILE`。type 只寫到最後一層群組。",
+        "到「查詢」用等於查完整 Tag Name，請管理員比對 Collector 地址與續作紀錄。",
+        "兩庫都無資料時可能略過，無法由此判定現場是否還有 Tag。只有正式列又無續作紀錄時，先釐清缺少訂閱的原因。"
+      ],
+      "page": "delete"
+    },
+    {
+      "group": "刪除",
+      "symptom": "已刪除訂閱，但 Reload 失敗或任務中斷",
+      "cause": "各階段分開提交，已完成的動作會保留。",
+      "steps": [
+        "查看原任務 ID 和逐列結果，等待任務結束。",
+        "確認失敗 Job 的狀態，修正 URL、權限或連線。保留原檔及續作紀錄。",
+        "重新預演原檔，確認續作對象與階段相符再送出。不要手動清除暫存表或重建點位。"
+      ],
+      "page": "delete"
+    },
+    {
+      "group": "Gateway",
+      "symptom": "同步失敗、0 ch 或頂欄 OFFLINE",
+      "cause": "頂欄狀態不足以確認每台 Gateway 的連線。",
+      "steps": [
+        "記下同步結果，請管理員在設定確認該 Gateway 服務位置、啟用狀態和讀取權限，執行「測試」。",
+        "確認現場有 Channel 後再次同步。未取得預期清單前先不要執行寫入或刪除。"
+      ],
+      "page": "sync"
+    },
+    {
+      "group": "Gateway",
+      "symptom": "Channel 只有 data、message、success",
+      "cause": "舊版將 API 外層欄位記成 Channel。",
+      "steps": [
+        "確認 WebUI 已升級到支援四階層同步的版本。",
+        "在第 3 步同步全部 Gateway，展開各台清單核對。同步失敗會保留舊快取，請勿手動清表。"
+      ],
+      "page": "sync"
+    },
+    {
+      "group": "Gateway",
+      "symptom": "同一 Channel 出現在多台、路由衝突或將略過",
+      "cause": "可能有重名、結構快取過期、廠區對應矛盾或選錯 Gateway。",
+      "steps": [
+        "先同步全部 Gateway，核對同名 Channel 的歸屬。",
+        "核對 site 和 zone，刪除要以正式表為準。手選單台只會篩選已判定的點。",
+        "改回自動重新推導。衝突未排除前保留原始清單交管理員。"
+      ],
+      "page": "sync"
+    },
+    {
+      "group": "匯入",
+      "symptom": "暫存表顯示 36 筆卻沒有明細，找不到 pending",
+      "cause": "三個狀態同時篩選，還要留意目前頁碼。",
+      "steps": [
+        "把 PG、Scale 設為「全部」，建點選 pending，回第一頁重新載入。",
+        "仍空白時三欄都選「全部」，核對該列實際狀態。留下原頁碼、篩選值、總數及截圖再回報，無須重新匯入。"
+      ],
+      "page": "staging"
+    },
+    {
+      "group": "匯入",
+      "symptom": "匯入後新增 0 筆、同名資料未更新",
+      "cause": "已存在的暫存列與空白名稱會略過，正式刪除也會保留暫存列。",
+      "steps": [
+        "先確認預覽辨識出 Tag Name，並核對略過和錯誤筆數。",
+        "在暫存表取消狀態篩選。需要重匯時先查正式表和既有任務，再由管理員處理指定暫存列。"
+      ],
+      "page": "staging"
+    },
+    {
+      "group": "匯入",
+      "symptom": "Kepware Address 多了 Channel、數值讀不到",
+      "cause": "建點的感測器地址與 Job 訂閱的 Tag 路徑不同。",
+      "steps": [
+        "比對 CSV I/O ADDRESS 與第 3 步推導。OPC、OPC-UA、IGS 應為固定前綴加感測器地址。",
+        "第 4 步才使用 Channel、Device、群組與 Tag Name。若現場已有錯誤地址，先記錄兩處實值，交管理員確認修正方式。"
+      ],
+      "page": "kw"
+    },
+    {
+      "group": "匯入",
+      "symptom": "Scale 沒有資料、欄位不足或 not_applied",
+      "cause": "停用換算、數值缺漏或現場屬性無法寫入都要分別檢查。",
+      "steps": [
+        "NO 無須處理。YES 請確認建點成功、Gateway 正確且四個上下限齊全。",
+        "若結果列出未套用屬性，核對設備端的屬性是否可寫、是否正在使用。確認實際換算值後再結案。"
+      ],
+      "page": "scale"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "目標表空白、推測不符或沒有 Endpoint",
+      "cause": "目標表對照和 Job 對應分兩次查找。",
+      "steps": [
+        "核對 TB Profile 對照並重新推導，必要時手填已確認的 target_table。",
+        "若仍找不到 Endpoint，請管理員查 `table_endpoint_map`。核對 Job 的 Endpoint ID、Primary 與啟用狀態。"
+      ],
+      "page": "settings"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "PG 成功但 Collector 失敗",
+      "cause": "兩個資料庫的結果可能不同。",
+      "steps": [
+        "展開 Collector 錯誤，記錄失敗的點位和目標表，測試 Collector DB。",
+        "修正問題後重查 pending，推導並核對所有待寫入列。若已分批成功，第 6 步也要檢查先前批次的 Job。"
+      ],
+      "page": "pg"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "第 6 步沒有預選 Job 或總數與本批不同",
+      "cause": "預選取決於當頁最近一次成功寫入的資料。重新整理後會失去本批選取。",
+      "steps": [
+        "按「更新清單」。核對本次點位與整支 Job 的總數。",
+        "依第 4 步成功結果確認對應，手動勾選正確的 Primary。若缺少 Job，先查 Endpoint 設定。"
+      ],
+      "page": "reload"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "Reload HTTP 502 · Expecting value: line 1 column 1",
+      "cause": "這段訊息表示先前的呼叫未能解析 JSON。光看 502 無法判斷是哪台 Gateway 出錯。",
+      "steps": [
+        "記下時間、Job 名稱與回應，請管理員查看「操作日誌」的「只看 Reload」和 Job 端日誌。",
+        "確認 Reload URL 指向該 Job 的 `/reload`，排除沿用測試環境 localhost、代理回傳 HTML 或空白內容。舊單機模式另查部署環境設定。",
+        "先確認對方是否已完成重載。修正後只重試失敗的 Job，再核對最新資料。"
+      ],
+      "page": "reload"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "Reload 逾時、拒絕連線或 401 / 403",
+      "cause": "資料庫和 Reload API 各有連線設定與權限。",
+      "steps": [
+        "逾時先請管理員從 WebUI 主機確認 Job 服務、連接埠和路徑，再查 Job 是否已處理。",
+        "遇到 401 或 403 核對該 Job 的 Reload Token 和權限。勿將 Token 貼到回報中。"
+      ],
+      "page": "settings"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "Reload 成功但目標表沒有新值",
+      "cause": "重載結果僅代表本次請求的回應。",
+      "steps": [
+        "比對 Kepware 即時值、感測器地址及 Job 的完整 tag_address。",
+        "核對目標表、Endpoint、訂閱是否啟用和群組間隔。跨過預期採集時間後再查最新值，仍未更新請查 Job 日誌。"
+      ],
+      "page": "reload"
+    },
+    {
+      "group": "作業",
+      "symptom": "排隊很久、HTTP 429 或超過筆數上限",
+      "cause": "同一台 Gateway 依序處理，佇列和每次請求都有容量限制。",
+      "steps": [
+        "先看作業佇列，確認前一批仍在前進。429 請等候空位後重試，避免重複送出。",
+        "預設建點與 Scale 每次上限各 10,000 筆，刪除 2,000 筆。分批前確認暫存待處理總量，切換頁碼不會縮小作業範圍。"
+      ],
+      "page": "queue"
+    },
+    {
+      "group": "作業",
+      "symptom": "找不到按鈕、權限不足或登入逾時",
+      "cause": "操作功能依角色開放。",
+      "steps": [
+        "核對登入身分。一般使用者可查詢，執行作業需 operator 或 admin，管理連線需 admin。",
+        "重新登入後先查歷史與作業佇列，確認未送出再操作。需要權限時聯絡管理員。"
+      ],
+      "page": "start"
+    }
+  ]
+}

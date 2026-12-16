@@ -5,6 +5,9 @@
 """
 import os
 import logging
+import time
+from urllib.parse import quote
+
 import requests
 
 from app.tag_datatype import is_writable_data_type
@@ -44,6 +47,66 @@ def _resolve_proxies():
     if use_proxy in ("true", "1", "yes", "on"):
         return None
     return {"http": None, "https": None}
+
+
+class StructureError(RuntimeError):
+    """清單不完整，不能取代現有結構快取。"""
+
+
+def _structure_name(entry, label, group=False):
+    value = entry
+    if isinstance(entry, dict):
+        value = entry.get("common.ALLTYPES_NAME", entry.get("name"))
+        if group and "path" in entry:
+            value = entry["path"]
+    if not isinstance(value, str) or not value.strip():
+        raise StructureError(f"{label} 缺少有效名稱（common.ALLTYPES_NAME）")
+    return value.strip()
+
+
+def _gateway_group(group):
+    """只有 Gateway 的獨立群組欄位用斜線。CSV、快取及 Collector 保留句點。"""
+    return group.replace(".", "/")
+
+
+def _error_detail(exc):
+    try:
+        body = exc.response.json()
+    except (AttributeError, ValueError):
+        return None
+    return body.get("detail") if isinstance(body, dict) else None
+
+
+def is_missing_tag(exc, tag):
+    # 一般 404 也可能是代理或路由錯誤，需精確比對 Gateway 指明的物件。
+    return (exc.response is not None and exc.response.status_code in (404, 500)
+            and _error_detail(exc) == f"Tag 不存在: {tag}")
+
+
+def _wrapped_conflict(exc, action):
+    detail = _error_detail(exc)
+    return (exc.response is not None and exc.response.status_code == 500
+            and isinstance(detail, str) and detail.startswith(f"{action}: HTTP 409 - "))
+
+
+def tag_matches(payload, tag):
+    if not isinstance(payload, dict):
+        return False
+    if "success" in payload:
+        if payload["success"] is not True:
+            return False
+        payload = payload.get("data")
+    return isinstance(payload, dict) and payload.get("common.ALLTYPES_NAME", payload.get("name")) == tag
+
+
+def _write_result(resp):
+    resp.raise_for_status()
+    data = resp.json()
+    if isinstance(data, dict) and data.get("success") is False:
+        raise RuntimeError(f"Gateway 回報寫入失敗：{str(data.get('message') or '未提供原因')[:200]}")
+    if not isinstance(data, dict) or data.get("success", True) is not True:
+        raise RuntimeError("Gateway 未確認寫入成功")
+    return data
 
 
 class TagNotAppliedError(RuntimeError):
@@ -139,52 +202,75 @@ class KepwareGatewayClient:
 
     # ── Structure Listing ──
 
+    def _listing(self, path, label, params=None):
+        """清單失敗時中止整次同步，絕不把回應外層或錯誤頁當成結構。"""
+        try:
+            for attempt in range(4):
+                resp = self._request("GET", path, params=params)
+                if resp.status_code != 429 or attempt == 3:
+                    break
+                wait = float(resp.headers.get("Retry-After", "5"))
+                time.sleep(min(120, max(1, wait)))
+            resp.raise_for_status()
+            payload = resp.json()
+        except requests.HTTPError as exc:
+            raise StructureError(f"{label} 查詢失敗（HTTP {exc.response.status_code}）") from exc
+        except (requests.RequestException, ValueError) as exc:
+            raise StructureError(f"{label} 連線或回應格式異常") from exc
+        if isinstance(payload, dict):
+            if payload.get("success") is not True:
+                raise StructureError(f"{label} 未回報成功")
+            payload = payload.get("data")
+        if not isinstance(payload, list):
+            raise StructureError(f"{label} 缺少 data 清單")
+        return payload
+
     def list_channels(self) -> list:
-        """取得所有 Channel 清單"""
-        resp = self._request("GET", "/api/config/channels")
-        resp.raise_for_status()
-        return resp.json()
+        return self._listing("/api/config/channels", "Channel")
 
     def list_devices(self, channel_name: str) -> list:
-        """取得指定 Channel 下的 Device 清單"""
-        resp = self._request("GET", f"/api/config/channels/{channel_name}/devices")
-        resp.raise_for_status()
-        return resp.json()
+        return self._listing(f"/api/config/channels/{quote(channel_name, safe='')}/devices",
+                             f"Device（{channel_name}）")
 
-    def list_tag_groups(self, channel_name: str, device_name: str) -> list:
-        """取得指定 Channel/Device 下的 Tag Group 清單（含巢狀）"""
-        resp = self._request("GET",
-                             f"/api/config/channels/{channel_name}/devices/{device_name}/tag_groups")
-        resp.raise_for_status()
-        return resp.json()
+    def list_tag_groups(self, channel_name: str, device_name: str, parent_group=None) -> list:
+        path = (f"/api/config/channels/{quote(channel_name, safe='')}"
+                f"/devices/{quote(device_name, safe='')}/tag_groups")
+        return self._listing(path, f"群組（{channel_name}/{device_name}/{parent_group or ''}）",
+                             {"parent_group": parent_group} if parent_group else None)
+
+    def _group_paths(self, channel, device, parent=()):
+        # Configuration API 每次只列直屬子群組。舊版字串、name 或 path 可能已是完整路徑。
+        groups = self.list_tag_groups(channel, device, "/".join(parent))
+        for group in groups:
+            name = _structure_name(group, f"群組（{channel}/{device}）", group=True)
+            if isinstance(group, str) or "path" in group or "common.ALLTYPES_NAME" not in group:
+                # 舊版清單不需要逐一查子層，避免伺服器忽略 parent_group 而無限遞迴。
+                group_path = name.replace("/", ".")
+                if any(not part.strip() for part in group_path.split(".")):
+                    raise StructureError(f"{channel}/{device} 群組路徑不完整")
+                yield ".".join((*parent, group_path))
+                continue
+            if len(parent) >= 16 or "." in name or "/" in name:
+                raise StructureError(f"{channel}/{device} 群組過深或名稱含路徑分隔符號，請核對 {name}")
+            path = (*parent, name)
+            yield ".".join(path)
+            yield from self._group_paths(channel, device, path)
 
     def fetch_structure(self) -> dict:
-        """拉取完整結構樹：{ channel: { device: [group_paths] } }"""
+        """完整讀取全部層級後才交給呼叫端替換快取。"""
         structure = {}
-        channels = self.list_channels()
-        for ch in channels:
-            ch_name = ch if isinstance(ch, str) else ch.get("name", "")
-            if not ch_name:
-                continue
-            structure[ch_name] = {}
-            try:
-                devices = self.list_devices(ch_name)
-            except Exception:
-                continue
-            for dev in devices:
-                dev_name = dev if isinstance(dev, str) else dev.get("name", "")
-                if not dev_name:
-                    continue
-                try:
-                    groups = self.list_tag_groups(ch_name, dev_name)
-                    group_paths = []
-                    for g in groups:
-                        path = g if isinstance(g, str) else g.get("path", g.get("name", ""))
-                        if path:
-                            group_paths.append(path)
-                    structure[ch_name][dev_name] = group_paths
-                except Exception:
-                    structure[ch_name][dev_name] = []
+        for entry in self.list_channels():
+            ch = _structure_name(entry, "Channel")
+            if ch in structure:
+                raise StructureError(f"Channel 名稱重複（{ch}）")
+            devices = structure[ch] = {}
+            for device in self.list_devices(ch):
+                dev = _structure_name(device, f"Device（{ch}）")
+                if dev in devices:
+                    raise StructureError(f"Device 名稱重複（{ch}/{dev}）")
+                devices[dev] = list(self._group_paths(ch, dev))
+        if not structure:
+            raise StructureError("Gateway 回傳 0 個 Channel，請確認連線目標與權限")
         return structure
 
     # ── Tag Group CRUD ──
@@ -201,14 +287,13 @@ class KepwareGatewayClient:
         if description:
             payload["description"] = description
         if parent_group:
-            payload["parent_group"] = parent_group
+            payload["parent_group"] = _gateway_group(parent_group)
         resp = requests.post(
             f"{self.base_url}/api/config/tag_groups",
             headers=self._headers, json=payload,
             timeout=15, verify=self.verify, proxies=self.proxies,
         )
-        resp.raise_for_status()
-        return resp.json()
+        return _write_result(resp)
 
     def ensure_tag_groups(self, channel_name: str, device_name: str,
                           group_path: str) -> None:
@@ -227,9 +312,13 @@ class KepwareGatewayClient:
                 log.info(f"[KepwareGW] 建立 tag group: {channel_name}/{device_name}/{'.'.join(parts[:i+1])}")
             except requests.HTTPError as e:
                 if e.response is not None and e.response.status_code == 409:
-                    pass  # 已存在，略過
-                else:
-                    raise
+                    continue
+                if _wrapped_conflict(e, "新增 Tag 群組失敗"):
+                    groups = self.list_tag_groups(channel_name, device_name,
+                                                  _gateway_group(parent) if parent else None)
+                    if any(_structure_name(g, "群組", group=True) == part for g in groups):
+                        continue
+                raise
 
     # ── Tag CRUD ──
 
@@ -238,14 +327,13 @@ class KepwareGatewayClient:
         """讀取單一 Tag 定義（唯讀）。
 
         GET /api/config/channels/{channel}/devices/{device}/tags/{tag}?tag_group=...
-        tag_group 為點分隔的群組路徑（如 "2F.CHS"），沒有群組就不帶。
+        呼叫端傳 "2F.CHS"，送往 Gateway 時轉為 "2F/CHS"，沒有群組就不帶。
         回應內容格式（欄位名稱）以 Gateway 實際回傳為準，這裡原樣回傳 JSON。
         路徑各段先做 URL 編碼，避免名稱含空白或特殊字元。"""
-        from urllib.parse import quote
         path = (f"/api/config/channels/{quote(channel_name, safe='')}"
                 f"/devices/{quote(device_name, safe='')}"
                 f"/tags/{quote(tag_name, safe='')}")
-        resp = self._request("GET", path, params={"tag_group": tag_group} if tag_group else None)
+        resp = self._request("GET", path, params={"tag_group": _gateway_group(tag_group)} if tag_group else None)
         resp.raise_for_status()
         return resp.json()
 
@@ -265,14 +353,21 @@ class KepwareGatewayClient:
             "tag": tag_obj,
         }
         if tag_group:
-            payload["tag_group"] = tag_group
+            payload["tag_group"] = _gateway_group(tag_group)
         resp = requests.post(
             f"{self.base_url}/api/config/tags",
             headers=self._headers, json=payload,
             timeout=15, verify=self.verify, proxies=self.proxies,
         )
-        resp.raise_for_status()
-        return resp.json()
+        try:
+            return _write_result(resp)
+        except requests.HTTPError as exc:
+            if not _wrapped_conflict(exc, "新增 Tag 失敗"):
+                raise
+            # 此版 Gateway 將上游 409 包成 500，先讀回同路徑確認，不能吞掉其他 500。
+            if not tag_matches(self.get_tag(channel_name, device_name, tag_name, tag_group), tag_name):
+                raise
+            return {"success": True, "already_exists": True}
 
     def delete_tag(self, channel_name: str, device_name: str,
                    tag_name: str, tag_group: str = None) -> dict:
@@ -283,7 +378,7 @@ class KepwareGatewayClient:
             "tag_name": tag_name,
         }
         if tag_group:
-            payload["tag_group"] = tag_group
+            payload["tag_group"] = _gateway_group(tag_group)
         resp = requests.delete(
             f"{self.base_url}/api/config/tags",
             headers=self._headers, json=payload,
@@ -315,7 +410,7 @@ class KepwareGatewayClient:
             "data_type": data_type,
         }
         if tag_group:
-            payload["tag_group"] = tag_group
+            payload["tag_group"] = _gateway_group(tag_group)
         resp = requests.put(
             f"{self.base_url}/api/config/tags",
             headers=self._headers,
@@ -364,6 +459,8 @@ class KepwareGatewayClient:
             "scaling_units": "℃",
         }
         """
+        if config.get("tag_group"):
+            config = dict(config, tag_group=_gateway_group(config["tag_group"]))
         resp = requests.put(
             f"{self.base_url}/api/config/tags",
             headers=self._headers,
@@ -372,5 +469,4 @@ class KepwareGatewayClient:
             verify=self.verify,
             proxies=self.proxies,
         )
-        resp.raise_for_status()
-        return resp.json()
+        return _write_result(resp)

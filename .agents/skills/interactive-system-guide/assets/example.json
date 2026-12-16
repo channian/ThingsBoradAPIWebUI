@@ -1,0 +1,46 @@
+{
+  "product": "報表中心",
+  "version": "示範版",
+  "name": "使用者手冊",
+  "lead": "點選節點查看各元件的用途。藍色實線表示查詢請求，綠色虛線表示資料讀取。",
+  "shortcuts": [
+    ["query", "查詢報表", "從日期開始", "search"],
+    ["download", "下載資料", "準備匯出清單", "download"],
+    ["help", "疑難排解", "查找錯誤", "help"]
+  ],
+  "nodes": {
+    "ui": {"x":150, "y":190, "icon":"screen", "color":"#3566db", "title":"查詢頁", "sub":"瀏覽器", "body":"設定日期與篩選條件。", "page":"query"},
+    "service": {"x":500, "y":190, "icon":"server", "color":"#7058cd", "title":"報表服務", "sub":"API", "body":"檢查權限並產生檔案。", "page":"download"},
+    "store": {"x":850, "y":190, "icon":"db", "color":"#048f87", "title":"報表資料庫", "sub":"每日彙整", "body":"保存每日統計資料。", "page":"help"}
+  },
+  "edges": [
+    {"from":"ui", "to":"service", "path":"M225 180H425", "x":325, "y":165, "label":"請求報表", "data":false},
+    {"from":"service", "to":"store", "path":"M575 180H775", "x":675, "y":165, "label":"讀取統計", "data":true}
+  ],
+  "flows": [
+    {"title":"全部", "caption":"查詢與匯出", "body":"使用者送出條件後，報表服務讀取統計資料。", "edges":[0,1], "page":"query"},
+    {"title":"讀取統計", "caption":"資料來源", "body":"報表服務依所選日期查詢彙整結果。", "edges":[1], "page":"download"}
+  ],
+  "pages": [
+    {
+      "section":"操作流程", "id":"query", "nav":"查詢", "icon":"search", "num":"01", "title":"查詢報表",
+      "lead":"本範例示範如何編寫操作手冊。", "links":["download","help"],
+      "blocks":[
+        ["steps","取得每日報表",["選擇開始與結束日期。","按「查詢」，核對筆數。"]],
+        ["note","資料時間","報表依前一日資料彙整。"]
+      ]
+    },
+    {
+      "section":"操作流程", "id":"download", "nav":"匯出", "icon":"download", "num":"02", "title":"下載資料",
+      "lead":"核對後按「匯出」。", "links":["query","help"],
+      "blocks":[
+        ["check","下載前核對",["日期範圍正確。","有權匯出這份資料。"]],
+        ["csv","sample.csv","day,count\n2026-01-01,23"]
+      ]
+    }
+  ],
+  "issues": [
+    {"group":"查詢","symptom":"沒有資料","cause":"選到尚未彙整的日期。","steps":["選擇昨天以前的日期。","重新查詢。"],"page":"query"},
+    {"group":"匯出","symptom":"匯出按鈕無法使用","cause":"可能沒有權限或結果為空。","steps":["確認結果筆數。","請管理員核對權限。"],"page":"download"}
+  ]
+}

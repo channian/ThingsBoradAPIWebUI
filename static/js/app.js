@@ -297,7 +297,7 @@ createApp({
                 const resp = await fetch(`/api/kw/gateways/${g.id}/sync`, { method: 'POST', headers: _headers() })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const d = await resp.json()
-                return { id: g.id, name: g.name, ok: true, channels: d.channels, devices: d.devices, groups: d.groups }
+                return { id: g.id, name: g.name, ok: true, channels: d.channels, names: d.channel_names, devices: d.devices, groups: d.groups }
             } catch (e) { return { id: g.id, name: g.name, ok: false, error: e.message } }
         }
 
@@ -1102,7 +1102,7 @@ createApp({
             if (selectedGwId.value) body.gateway_id = selectedGwId.value
             if (!dryRun) {
                 const count = delState.task.summary.success
-                if (!confirm(`確定同步刪除或續作 ${count} 筆？\nGateway：${_gwModeText()}\n將直接刪除 Collector 訂閱、Reload 對應 Job、刪除 Kepware Tag 與 PG 正式資料。此操作無法復原。`)) return
+                if (!confirm(`確定同步刪除或續作 ${count} 筆？\nGateway：${_gwModeText()}\n先核對各台 Kepware 的 Tag，再刪除 Collector 訂閱、Reload 對應 Job、刪除 Kepware Tag 與 PG 正式資料。此操作無法復原。`)) return
                 body.preview_task_id = delState.task.id
             }
             delState.resultDry = dryRun

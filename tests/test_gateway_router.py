@@ -45,17 +45,19 @@ def test_conflict_when_channel_and_map_disagree():
 
 
 def test_conflict_channel_when_channel_in_multiple_gateways():
-    r = _resolve(channel_index={"CHA": [1, 2]}, site_map={"S1": 1})
+    r = _resolve(channel_index={"CHA": [1, 2]})
     assert r.status == "conflict_channel"
     assert r.gateway_id is None
     assert "CHA" in r.reason and "2 台" in r.reason
 
 
-def test_conflict_channel_beats_everything_but_single():
-    """channel 同時存在多台時，不論對應表怎麼說都擋下（不能拿對應表去「挑一台」）。"""
-    for site_map in ({}, {"S1": 1}, {"S1": 2}, {"S1": 3}):
-        r = _resolve(channel_index={"CHA": [1, 2]}, site_map=site_map)
-        assert r.status == "conflict_channel", site_map
+def test_duplicate_channel_requires_map_to_a_candidate():
+    kw = dict(channel_index={"CHA": [1, 2]}, zone_map={"Z1": 2})
+    assert _resolve(**kw).gateway_id == 2
+    r = _resolve(site_map={"S1": 1}, **kw)
+    assert r.status == "ok" and r.gateway_id == 1 and "S1" in r.reason
+    r = _resolve(site_map={"S1": 3}, **kw)
+    assert r.status == "conflict" and r.gateway_id is None
 
 
 def test_channel_only_when_no_map():

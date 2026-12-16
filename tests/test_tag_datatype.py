@@ -354,7 +354,7 @@ def test_set_tag_data_type_with_tag_group_adds_exactly_one_more_field(put_calls)
     _logged_in_client().set_tag_data_type("CH1", "DEV1", "T1", 1, tag_group="2F.CHS")
     body = put_calls[0]["json"]
     assert body == {"channel_name": "CH1", "device_name": "DEV1", "tag_name": "T1",
-                    "data_type": 1, "tag_group": "2F.CHS"}
+                    "data_type": 1, "tag_group": "2F/CHS"}
 
 
 @pytest.mark.parametrize("group", [None, ""])

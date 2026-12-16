@@ -51,6 +51,7 @@ def setup(api_client, make_state, monkeypatch, tmp_path):
     a, b = make_two_gateways(structure_b={"K66P1WWWT": {"WWWT": ["B1F.WWWT"]}})
     first, second = make_state(), make_state()
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client({URL_A: first, URL_B: second}))
+    second.set_remote_tag("K66P1WWWT", "WWWT", "B1F.WWWT", TAG)
     reload = Mock(return_value=reply(204, b""))
     monkeypatch.setattr(requests, "post", reload)
     make_map()
@@ -96,6 +97,8 @@ def test_k66_preview_delete_and_job_order(api_client, setup):
 
 def test_two_gateways_share_reload_and_failed_job_resumes(api_client, setup):
     _, first, second, reload = setup
+    first.set_remote_tag("CHA", "DEV1", "2F.CHS", "T2")
+    first.set_remote_tag("CHA", "DEV1", "", "T3")
     seed([dict(tagname="T2", tag_address="ns=2;s=CHA.DEV1.2F.CHS.T2", target_table="extra"),
           dict(tagname="T3", tag_address="ns=2;s=CHA.DEV1.T3", target_table="Zone8_K88_PMS")])
     uid = upload(api_client, f"tAGNAME,DEVICE PROFILE\n{TAG},{PROFILE}\nT2,CHA-DEV1-2F.CHS\nT3,CHA-DEV1")
@@ -125,7 +128,7 @@ def test_gateway_failure_does_not_delete_formal_or_repeat_reload(api_client, set
     _, done = run(api_client, uid, tid)
     assert done["fail"] == 1 and tables() == [[], [(TAG,)]]
     assert sql("SELECT stage FROM tag_delete_pending") == [("kepware",)]
-    second.queue_delete_tag_error(TAG, http_error(404))
+    second.queue_delete_tag_error(TAG, http_error(500, detail=f"Tag 不存在: {TAG}"))
     tid, preview = run(api_client, uid)
     assert preview["details"][0]["reload"] == "已完成"
     _, done = run(api_client, uid, tid)
@@ -313,3 +316,76 @@ def test_reload_cancel_resumes_without_second_reload(api_client, setup):
     _, result = run(api_client, uid, tid)
     assert result["success"] == 1 and reload.call_count == 1
     assert len(second.delete_tag_calls) == 1 and tables() == [[], []]
+
+
+@pytest.mark.parametrize("by", ["site", "zone"])
+def test_shared_channel_uses_formal_location(api_client, setup, by):
+    uid, first, second, reload = setup
+    a, b = [sql(f"SELECT id FROM kepware_gateway WHERE name='GW-{letter}'")[0][0] for letter in "AB"]
+    PG.sync_structure(a, {"K66P1WWWT": {"WWWT": ["B1F.WWWT"]}})
+    sql("UPDATE tags SET site='K66P1', zone='Z6'")
+    assert post_delete(api_client, OP, uid, dry_run=True).status_code == 400
+    if by == "site":
+        PG.upsert_gateway_route("zone", "Z6", a)
+        PG.upsert_gateway_route("site", "K66P1", b)
+    else:
+        PG.upsert_gateway_route("zone", "Z6", b)
+    tid, preview = run(api_client, uid, sync_only=True)
+    item, = preview["details"]
+    assert (item["site"], item["zone"], item["gateway"]) == ("K66P1", "Z6", "GW-B")
+    assert not first.login_calls and not second.get_tag_calls
+    _, result = run(api_client, uid, tid, sync_only=True)
+    assert result["success"] == 1 and not first.login_calls
+    assert second.get_tag_calls == second.delete_tag_calls
+    assert len(second.delete_tag_calls) == reload.call_count == 1
+
+
+@pytest.mark.parametrize("error", ["missing", "wrong", "invalid", "timeout"])
+def test_precheck_blocks_all_gateways_before_unsubscribe(api_client, setup, error):
+    _, first, second, reload = setup
+    seed([dict(tagname="T2", tag_address="ns=2;s=CHA.DEV1.T2", target_table="extra")])
+    uid = upload(api_client, f"name,type\n{TAG},{PROFILE}\nT2,CHA.DEV1")
+    if error == "missing":
+        first.queue_get_tag_error("T2", http_error(500, detail="Tag 不存在: T2"))
+    elif error == "wrong":
+        first.set_remote_tag("CHA", "DEV1", "", "T2", payload={"success": True, "data": {"common.ALLTYPES_NAME": "T22"}})
+    elif error == "invalid":
+        first.set_remote_tag("CHA", "DEV1", "", "T2", payload={"success": False, "data": {"name": "T2"}})
+    else:
+        first.queue_get_tag_error("T2", requests.Timeout("private"))
+    before = tables()
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 2 and "T2" in str(result["errors"]) and "private" not in str(result)
+    assert not reload.called and not first.delete_tag_calls and not second.delete_tag_calls
+    assert tables() == before and not sql("SELECT * FROM tag_delete_pending")
+
+
+def test_only_confirmed_absence_on_kepware_retry_allows_finish(api_client, setup):
+    uid, _, second, reload = setup
+    second.queue_delete_tag_error(TAG, http_error(404, detail="Not Found"))
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1 and tables() == [[], [(TAG,)]]
+    assert sql("SELECT stage FROM tag_delete_pending") == [("kepware",)]
+    second.queue_get_tag_error(TAG, http_error(500, detail=f"Tag 不存在: {TAG}"))
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["success"] == 1 and tables() == [[], []]
+    assert result["details"][0]["kepware"] == "已不存在"
+    assert len(second.delete_tag_calls) == reload.call_count == 1
+
+
+def test_cancel_during_precheck_keeps_all_rows(api_client, setup):
+    uid, _, second, reload = setup
+    gate = second.add_gate("get_tag", TAG)
+    tid, _ = run(api_client, uid)
+    task = post_delete(api_client, OP, uid, preview_task_id=tid).json()["task_id"]
+    try:
+        gate.wait_entered()
+        assert api_client.post(f"/api/tasks/{task}/cancel", headers=OP).status_code == 200
+    finally:
+        gate.open()
+    result = poll_task(api_client, OP, task)["summary"]
+    assert result["cancelled"] and not second.delete_tag_calls and not reload.called
+    assert tables() == [[(TAG,)], [(TAG,)]] and not sql("SELECT * FROM tag_delete_pending")

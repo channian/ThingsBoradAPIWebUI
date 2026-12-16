@@ -41,7 +41,9 @@ def test_kw_delete_batch_calls_delete_tag_and_treats_404_as_success(api_client, 
     upload_id = _upload_delete_csv(api_client, admin_headers)
 
     state = FakeKepwareState()
-    state.queue_delete_tag_error("DEL_404", http_error(404))
+    for tag in ("DEL_OK", "DEL_404"):
+        state.set_remote_tag("CH1", "DEV1", "2F.CHS", tag)
+    state.queue_delete_tag_error("DEL_404", http_error(404, detail="Tag 不存在: DEL_404"))
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client(state))
     gw = create_test_gateway(m.pg_client, m._encrypt_password, name="delete-batch-gw")
 

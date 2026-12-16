@@ -138,7 +138,8 @@ upload_id
 - 密碼以 `KW_ENCRYPT_KEY` 經 SHA-256 → Fernet 加密；解密失敗（金鑰變更）由 `_decrypt_gw_password` 轉成 **400 清楚訊息**而非 opaque 500
 - `get_gateways` 不回傳 `password_enc`；`is_default` 唯一（create/update 前先清空其他）
 - 憑證解析 `_resolve_gw_credentials`：帶 `gateway_id` 用 DB 的，否則用手動 `kw_gw_url/username/password`
-- `POST /api/kw/gateways/{id}/sync`（`main.py:971`）：`login` → `fetch_structure()`（`kw_gw_client.py:113`，走 `GET /api/config/channels` → `.../devices` → `.../tag_groups`，device/group 層錯誤被吞不中止）→ 攤平寫入 `kepware_structure`（`UNIQUE(gateway_id,channel,device,tag_group)`，先刪該 gateway 全部再 bulk insert）→ 回 `{channels, devices, groups}` 計數
+- `POST /api/kw/gateways/{id}/sync` 先登入，讀取 Channel、Device、群組的 `data[].common.ALLTYPES_NAME`，逐層用 `parent_group` 讀取子群組。全部完成才在同一筆交易取代該台快取。回應包含計數及 `channel_names`，用「查看 Channel 清單」核對。升級後請重新同步每台，以清除舊版錯存的 data、message、success。
+- WebUI 與 Collector 用 `B1F.WWWT`，Gateway 的獨立群組欄位使用 `B1F/WWWT`。Scale 使用完整的句點式 tag_name，維持原格式。
 
 ### 3-1. 推導預覽 `POST /api/kw/derive`（`main.py:1450`）
 
@@ -304,7 +305,7 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 ## 批次下架
 
 - 使用原始 Tag Name 和 Kepware 路徑，接受 `Channel.Device.Group` 或舊連字號格式。預演會核對 Collector 的完整 `tag_address`、`target_table`、Endpoint、Primary Job 與正式表的資料列版本。WebUI 會略過兩庫都無資料且沒有續作紀錄的點位。
-- 操作人員確認後，系統等到各台 Gateway 都可用才刪除 Collector DB 的 `tags` 訂閱。交易提交後按 Job 合併 Reload，再刪除對應的 Kepware Tag，最後刪除 PG 正式表的原始資料列。保留暫存列及歷史採集值。
+- 預演會查同名正式列的 Site 與 Zone。Channel 重名時用 Site、其次 Zone 對應到候選台，無法確認時停止。操作人員確認後，所有相關 Gateway 要先讀回各點且名稱相符，整批通過後才刪除 Collector DB 的 `tags` 訂閱。交易提交後按 Job 合併 Reload，再刪除對應的 Kepware Tag，最後刪除 PG 正式表的原始資料列。保留暫存列及歷史採集值。
 - 主庫 `tag_delete_pending` 記錄下一個步驟。取消無法撤銷已提交的資料庫變動，已移除的訂閱仍會觸發 Reload。失敗或中斷後重新上傳原檔、預演及確認。等待下架期間禁止用相同 Tag 重新建點或寫入正式表。
 - Reload 失敗時該 Job 的 Kepware 點與正式列保留。若只剩正式表清除失敗，續作不呼叫 Reload 或 Kepware。已重新建立的訂閱、正式資料版本或 Endpoint 與紀錄不符時停止，需人工核對。詳見 [API 契約](../API_SCHEMA.md)。
 

@@ -284,6 +284,10 @@
                             <span v-if="!structureSync.loading" style="font-size:12px;color:var(--ink-3)">
                                 成功 {{ structureSync.results.filter(r => r.ok).length }} 台<template v-if="structureSync.results.some(r => !r.ok)">，失敗 {{ structureSync.results.filter(r => !r.ok).length }} 台</template>
                             </span>
+                            <details v-for="r in structureSync.results.filter(r => r.names?.length)" :key="'channels-' + r.id" class="synced-channels">
+                                <summary>{{ r.name }} · 查看 Channel 清單（{{ r.names.length }}）</summary>
+                                <div>{{ r.names.join('、') }}</div>
+                            </details>
                         </div>
                         <div style="display:flex;gap:8px;margin-bottom:12px">
                             <button class="btn btn-outline" @click="deriveKw" :disabled="kwDerive.loading">
@@ -676,7 +680,7 @@
                     <div class="gw-picker" style="margin-bottom:8px">
                         <label>Gateway</label>
                         <select class="select" v-model="selectedGwId" :disabled="delState.executing">
-                            <option :value="null">自動（依 Channel 判斷）</option>
+                            <option :value="null">自動（依 Channel 與正式表棟別／園區判斷）</option>
                             <option v-for="g in gwList" :key="g.id" :value="g.id">{{ g.name }}</option>
                         </select>
                         <button class="btn btn-outline btn-sm" @click="openQueuePanel" title="查看各 Gateway 目前的作業佇列">
@@ -685,7 +689,7 @@
                         </button>
                     </div>
                     <div class="gw-hint">
-                        <span :class="{ on: !selectedGwId }">自動＝每筆各送往所屬的 Gateway（依 CSV type 的 channel 判斷）</span>；
+                        <span :class="{ on: !selectedGwId }">自動＝每筆各送往所屬的 Gateway（Channel 重名時依正式表的棟別、園區對應判斷）</span>；
                         <span :class="{ on: !!selectedGwId }">選定單台＝只處理屬於這台的點，其他台的點會略過</span>。
                     </div>
                     <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
@@ -728,7 +732,7 @@
                             <button class="btn btn-danger" @click="executeDelete(false)" :disabled="!canDelete">
                                 {{ delState.executing && !delState.resultDry ? '刪除中…' : '確認同步刪除' }}
                             </button>
-                            <span class="task-note">預演只核對資料庫與路由，不連線 Kepware 或呼叫 Reload。更換 Gateway 後請重新預演。</span>
+                            <span class="task-note">預演只讀資料庫與路由。正式執行會先向 Gateway 核對各點，核對失敗會停止整批。更換 Gateway 後請重新預演。</span>
                         </div>
                     </div>
                     <!-- 送出 / 排隊 / 進度 / 取消 / 結果 -->

@@ -69,6 +69,24 @@ def _rows(cur, query, names):
     return result
 
 
+def _formal_rows(cur, names):
+    cur.execute("SELECT to_regclass('tags')")
+    if not cur.fetchone()[0]:
+        return {}
+    return _rows(cur, """SELECT tagname, tag_id, xmin::text, site, zone
+                         FROM tags WHERE tagname = ANY(%s)""", names)
+
+
+def load_locations(pg, items):
+    """只用同名正式列的棟別、園區，未建正式列時仍可依唯一 Channel 判斷。"""
+    with pg._get_conn() as conn, conn.cursor() as cur:
+        rows = _formal_rows(cur, [item["tag_name"] for item in items])
+    for item in items:
+        row = rows.get(item["tag_name"])
+        if row:
+            item.update(site=row[2] or "", zone=row[3] or "")
+
+
 def pending_names(pg, names):
     with pg._get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT tagname FROM tag_delete_pending WHERE tagname=ANY(%s)", (names,))
@@ -80,8 +98,7 @@ def inspect_batch(pg, parts, sync_only=False):
     names = [item["tag_name"] for part in parts for item in part.items]
     with pg._get_conn() as conn, conn.cursor() as cur:
         pending = _rows(cur, "SELECT tagname, snapshot, stage FROM tag_delete_pending WHERE tagname = ANY(%s)", names)
-        cur.execute("SELECT to_regclass('tags')")
-        formal = _rows(cur, "SELECT tagname, tag_id, xmin::text FROM tags WHERE tagname = ANY(%s)", names) if cur.fetchone()[0] else {}
+        formal = _formal_rows(cur, names)
     with pg._get_collector_conn() as conn, conn.cursor() as cur:
         collector = _rows(cur, """SELECT tagname, tag_id, tag_address, target_table FROM tags
                                   WHERE tagname = ANY(%s)""", names)
@@ -95,8 +112,12 @@ def inspect_batch(pg, parts, sync_only=False):
         for item in part.items:
             name = item["tag_name"]
             address = _collector_address(item["channel_name"], item["device_name"], item["tag_groups"], name)
+            location = formal.get(name)
+            if location and (item["site"], item["zone"]) != (location[2] or "", location[3] or ""):
+                raise DeleteError(f"{name} 的正式表棟別或園區已變更，請重新預演")
+            # 續作 snapshot 維持原有的 [tag_id, xmin]，相容升級前的紀錄。
             identity = dict(gateway=part.gateway_id, server=digest(part.payload["url"]),
-                            address=address, formal=formal.get(name))
+                            address=address, formal=location[:2] if location else None)
             record = collector.get(name)
             if name in pending:
                 saved, stage = pending[name]

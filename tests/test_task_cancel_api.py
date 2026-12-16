@@ -153,6 +153,8 @@ def test_cancel_running_delete_reports_remaining(api_client, admin_headers, monk
     gw = make_gateway("cd-gw")
     uid = upload_delete_csv(api_client, admin_headers, ["D1", "D2", "D3"])
     state = make_state()
+    for tag in ("D1", "D2", "D3"):
+        state.set_remote_tag("CH1", "DEV1", "2F.CHS", tag)
     gate = state.add_gate("delete_tag", "D2")
     _install(monkeypatch, state)
 

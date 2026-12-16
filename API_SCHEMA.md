@@ -1893,12 +1893,12 @@ curl http://localhost:9000/api/io-mapping/download/ab12cd34 \
 ### POST /api/kw/gateways/{gw_id}/sync
 
 同步該 Gateway 的 channel/device/tag_group 結構到 `kepware_structure` 快取表，
-供 `/api/kw/derive` 做結構驗證用。**需要 JWT（admin / operator）**
+供建點、Scale 和下架判斷歸屬。從 Gateway 回應的 `data` 讀取 `common.ALLTYPES_NAME`，用 `parent_group` 逐層取得子群組。獨立的 `tag_group` 和 `parent_group` 在送出 Gateway 時使用斜線，例如 `B1F/WWWT`。CSV、快取與 Collector 地址仍使用句點。空的 Device、Group 清單有效，整台 0 個 Channel、清單查詢失敗、格式錯誤或群組超過 16 層會回 502 並保留前次快取。**需要 JWT（admin / operator）**
 
 **Response 200**
 
 ```json
-{ "success": true, "channels": 5, "devices": 12, "groups": 34 }
+{ "success": true, "channels": 2, "devices": 2, "groups": 4, "channel_names": ["K61P1PMS", "K61P1WWWT"] }
 ```
 
 ---
@@ -1923,16 +1923,15 @@ curl http://localhost:9000/api/io-mapping/download/ab12cd34 \
 | `channel_only` | 只有 channel 能判斷：棟別/園區未設定對應，未做交叉檢查 | ✓ | 結構快取那台 |
 | `map_only` | 只有對應表能判斷：channel 不在任何 Gateway 的結構快取（尚未同步，或 Kepware 上尚未建立該 channel） | ✓ | 對應表那台 |
 | `conflict` | channel 與對應表指向**不同台**（`reason` 寫明兩邊各是哪台） | ✗ | `null` |
-| `conflict_channel` | 同一 channel 同時存在於**多台** Gateway | ✗ | `null` |
+| `conflict_channel` | 同一 channel 同時存在於多台 Gateway 且沒有可用的棟別或園區對應 | ✗ | `null` |
 | `unrouted` | channel 與對應表都查不到 | ✗ | `null` |
 
-判斷順序：單台旁路 → `conflict_channel` → channel 恰 1 台時與對應表交叉檢查（`ok` / `conflict`）→
-`channel_only` → `map_only` → `unrouted`。比對皆為精確字串比對（先去除前後空白；空值視為「沒有」）。
+單台直接使用。多台同名時，先查 site，查無才查 zone。對應到候選台為 `ok`，指向其他台為 `conflict`，沒有對應則為 `conflict_channel`。只有一台有此 channel 時也要核對既有對應。比對皆為精確字串比對（先去除前後空白；空值視為「沒有」）。
 
 > **執行端點已依 `route` 分流**：`/api/kw/execute`、`/api/pg/execute/scale`、`/api/kw/delete-batch`
 > 省略 `gateway_id` 時逐列路由並依 Gateway 分組（可放行的 status 才會送出，`conflict` / `conflict_channel` /
 > `unrouted` 的列**不送出**、維持原狀態並以 `blocked` 回報）；指定 `gateway_id` 時只處理路由到該台的列。
-> 詳見第 2 節「Gateway 判斷（三種模式）與排隊」。刪除沒有暫存列，路由只看 `type` 的 channel（棟別/園區皆空）。
+> 詳見第 2 節「Gateway 判斷（三種模式）與排隊」。刪除以 `type` 的 Channel 及 WebUI 主庫同名 `tags` 正式列的 site、zone 判斷。沒有正式列時只依 Channel。
 
 ---
 
@@ -2029,7 +2028,7 @@ K66_B1F_WWWT_COD_TK302,K66P1WWWT.WWWT.B1F.WWWT
 1. 預演讀取兩庫，不登入 Kepware、不發 Reload、不排隊、不受批次上限限制。省略 `gateway_id` 依 Channel 路由，指定時只處理屬於該台的列。同步下架只接受已登錄的 Gateway。
 2. 檢視 `summary.details` 中的 `gateway`、`tag_name`、`channel_name`、`device_name`、`tag_groups`、`target_table`、`job_name` 和各階段狀態。預演無失敗、未取消且有可執行資料時，經人員確認後將 `dry_run` 改為 `false`，並帶入 `preview_task_id`（該次預演的任務 ID）。請使用相同帳號、檔案、篩選及模式。預演只能使用一次，重啟後或資料變更時需重做。
 3. `sync_only=true` 時兩庫皆無資料且沒有續作紀錄的列會略過。舊 API 預設 `false`，只有整批所選點位都未寫入兩庫，且使用舊版 `name,type` 連字號格式，才能省略預演直接刪除 Kepware。混合批次仍略過兩庫都查無的列。
-4. 所有相關 Gateway 輪到並登入後，再核對路由及資料版本。依序刪除 Collector DB 訂閱、每個 Job 呼叫一次 Reload、刪除 Kepware Tag、刪除主庫正式列。Kepware 回 404 視為已不存在。保留歷史採集值及暫存列。
+4. 所有相關 Gateway 輪到後，先逐筆 GET 核對路徑與 Tag 名稱，再核對路由及資料版本。任一台核對失敗，整批停止，不解除任何新訂閱。預演、略過及只剩正式表清除的列不會呼叫 Kepware。依序刪除 Collector DB 訂閱、每個 Job 呼叫一次 Reload、刪除 Kepware Tag、刪除主庫正式列。新下架若讀不到 Tag 會停止。僅在 DELETE 當下或已到 `kepware` 階段的續作，收到 404 或 500 且 detail 明確指明同名 Tag 不存在，才視為已不存在。一般 404 或 500 保留錯誤。保留歷史採集值及暫存列。
 5. `summary.details[]` 的 `collector`、`reload`、`kepware`、`formal` 顯示各步進度，`error` 列出原因，`resume` 表示續作。跨系統無單一交易，已提交的刪除不會自動復原。若失敗或取消，請用原檔重新預演，按 `tag_delete_pending` 進度續作。Reload 失敗會保留該 Job 的 Kepware 和正式列，其他成功的 Job 可繼續。
 
 **錯誤回應**

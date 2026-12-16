@@ -703,6 +703,9 @@ tr.row-dim td { opacity: 0.5; }
 .route-guide { font-size: 12.5px; color: #B53030; margin: -4px 0 12px; }
 .link-btn { background: none; border: none; padding: 0; color: var(--azure); font: inherit; cursor: pointer; text-decoration: underline; }
 .link-btn:hover { color: var(--azure-deep); }
+.synced-channels { flex-basis: 100%; font-size: 13px; min-width: 0; }
+.synced-channels summary { color: var(--ink-2); cursor: pointer; }
+.synced-channels div { max-height: 140px; overflow: auto; overflow-wrap: anywhere; padding: 6px 0; }
 .sync-results { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
 
 /* 背景任務進度區（task-panel 元件） */

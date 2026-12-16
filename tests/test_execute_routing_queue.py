@@ -53,6 +53,8 @@ def test_auto_mode_splits_rows_by_gateway_and_runs_in_parallel(
         method, send = "set_tag_scaling", lambda: post_scale(api_client, admin_headers)
         calls = lambda st: [c["tag_name"].rsplit(".", 1)[-1] for c in st.set_tag_scaling_calls]  # noqa: E731
     else:
+        for tag, ch in rows:
+            (sa if ch == "CHA" else sb).set_remote_tag(ch, "DEV1", "2F.CHS", tag)
         # 刪除的 type 就是 channel-device-group，混合兩個 channel 用 (名稱, type) 元組
         uid = upload_delete_csv(api_client, admin_headers, [(t, f"{ch}-DEV1-2F.CHS") for t, ch in rows])
         method, send = "delete_tag", lambda: post_delete(api_client, admin_headers, uid)
@@ -474,6 +476,8 @@ def test_batch_over_limit_returns_422_and_creates_no_task(
         send = lambda ids=None: post_scale(api_client, admin_headers, gateway_id=gw["id"], ids=ids)  # noqa: E731
         ids_two = [row_id("T1"), row_id("T2")]
     else:
+        for tag in ("T1", "T2"):
+            state.set_remote_tag("CH1", "DEV1", "2F.CHS", tag)
         uid3 = upload_delete_csv(api_client, admin_headers, ["T1", "T2", "T3"])
         uid2 = upload_delete_csv(api_client, admin_headers, ["T1", "T2"])
         send = lambda ids=None: post_delete(api_client, admin_headers, uid3 if ids is None else uid2,   # noqa: E731
@@ -501,6 +505,7 @@ def test_delete_dry_run_ignores_batch_limit_and_never_queues(
     gw = make_gateway("dry-gw")
     uid = upload_delete_csv(api_client, admin_headers, ["D1", "D2", "D3"])
     state = make_state()
+    state.set_remote_tag("CH1", "DEV1", "2F.CHS", "D1")
     gate = state.add_gate("delete_tag", "D1")
     _install(monkeypatch, state)
 
