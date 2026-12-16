@@ -53,7 +53,7 @@ def setup(api_client, make_state, monkeypatch, tmp_path):
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client({URL_A: first, URL_B: second}))
     second.set_remote_tag("K66P1WWWT", "WWWT", "B1F.WWWT", TAG)
     reload = Mock(return_value=reply(204, b""))
-    monkeypatch.setattr(requests, "post", reload)
+    monkeypatch.setattr(requests.Session, "post", reload)
     make_map()
     create(api_client)
     create(api_client, endpoint="kep178")
@@ -389,3 +389,25 @@ def test_cancel_during_precheck_keeps_all_rows(api_client, setup):
     result = poll_task(api_client, OP, task)["summary"]
     assert result["cancelled"] and not second.delete_tag_calls and not reload.called
     assert tables() == [[(TAG,)], [(TAG,)]] and not sql("SELECT * FROM tag_delete_pending")
+
+
+def test_reload_log_includes_delete_and_retry(api_client, setup, monkeypatch):
+    uid, _, _, reload = setup
+    monkeypatch.setenv("COLLECTOR_USE_PROXY", "false")
+    reload.side_effect = [reply(403, b"private-error"), reply(200, b'{"status":"ok","total_tags":283}')]
+    query = "SELECT username, detail FROM activity_log WHERE action='collector_reload' ORDER BY id"
+    preview, _ = run(api_client, uid)
+    assert sql(query) == []
+    failed_id, failed = run(api_client, uid, preview)
+    assert failed["fail"] == 1 and "HTTP 403" in failed["details"][0]["error"]
+    assert sql("SELECT stage FROM tag_delete_pending") == [("reload",)]
+    preview, _ = run(api_client, uid)
+    done_id, done = run(api_client, uid, preview)
+    assert done["success"] == 1
+    logs = sql(query)
+    assert len(logs) == 2
+    for (user, detail), tid, status in zip(logs, (failed_id, done_id), (403, 200)):
+        assert user == "t-operator"
+        assert all(text in detail for text in ("同步刪除", tid, f"HTTP={status}", "Job-kep179", "DIRECT", "耗時="))
+        assert "secret-" not in detail and "private-error" not in detail
+    assert "點數=283" in logs[1][1]

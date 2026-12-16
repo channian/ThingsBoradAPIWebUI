@@ -148,7 +148,7 @@ createApp({
             Object.assign(scaleDerive, { data: [], loading: false, executing: false, task: _newTask(), notBuiltCount: 0, derivedGw: undefined, derivedVer: 0 })
             Object.assign(collectorState, { testing: false, status: null, message: '' })
             jobsRequest++; previewRequest++; clearTimeout(previewTimer)
-            Object.assign(jobs, { list: [], targets: {}, routes: {}, results: {}, selected: [],
+            Object.assign(jobs, { list: [], targets: {}, routes: {}, results: {}, lastTest: null, selected: [],
                 loading: false, error: '', running: null, legacy: false })
             jobForm.value = null
             pgDerive.routes = {}; pgDerive.checking = false
@@ -925,7 +925,7 @@ createApp({
             } finally { collectorState.testing = false }
         }
 
-        const jobs = reactive({ list: [], targets: {}, routes: {}, results: {}, selected: [],
+        const jobs = reactive({ list: [], targets: {}, routes: {}, results: {}, lastTest: null, selected: [],
             loading: false, error: '', running: null, legacy: false })
         const jobForm = ref(null)
         let jobsRequest = 0, previewRequest = 0, previewTimer
@@ -980,6 +980,9 @@ createApp({
                 const data = await lookupJobs(Object.keys(jobs.targets))
                 if (seq !== jobsRequest) return
                 jobs.list = data.jobs
+                if (jobs.lastTest && !jobs.list.some(j => j.id === jobs.lastTest.id && j.revision === jobs.lastTest.revision)) {
+                    jobs.lastTest = null
+                }
                 jobs.routes = data.routes
                 jobs.legacy = data.legacy_available
                 jobs.selected = reloadPlan.value.rows.filter(j => j.count && !jobs.results[j.id]?.success).map(j => j.id)
@@ -1019,10 +1022,13 @@ createApp({
             } finally { if (!remove) form.saving = false }
         }
 
-        async function reloadCollector(single = null) {
+        async function reloadCollector(single = null, test = false) {
             if (jobs.running !== null || jobs.loading || pgDerive.executing) return
             const rows = reloadPlan.value.rows.filter(j => single ? j.id === single.id : jobs.selected.includes(j.id))
-            if (!rows.length || !confirm('確定 Reload 以下 Job？\n' + rows.map(j => j.job_name + '（' + j.endpoint_id + '）').join('\n'))) return
+            if (!rows.length || (test && (!single || !single.id || delState.executing))) return
+            const prompt = test ? '測試會實際重載這支 Job 的全部訂閱，確定執行？' : '確定 Reload 以下 Job？'
+            if (!confirm(prompt + '\n' + rows.map(j => j.job_name + '（' + j.endpoint_id + '）').join('\n'))) return
+            if (test) jobs.lastTest = null
             const epoch = _taskEpoch
             try {
                 for (const j of rows) {
@@ -1033,7 +1039,7 @@ createApp({
                     try {
                         const resp = await fetch('/api/collector/reload', {
                             method: 'POST', headers: _headers(),
-                            body: j.id ? JSON.stringify({ job_id: j.id, revision: j.revision }) : undefined,
+                            body: j.id ? JSON.stringify({ job_id: j.id, revision: j.revision, source: test ? 'test' : 'manual' }) : undefined,
                         })
                         const data = await resp.json()
                         result = { ...data, success: resp.ok && data.success === true,
@@ -1042,8 +1048,13 @@ createApp({
                         result = { success: false, message: '無法取得結果，請先確認 Job 日誌', elapsed_ms: Date.now() - start }
                     }
                     if (epoch !== _taskEpoch) break
-                    jobs.results[j.id] = result
-                    if (result.success) jobs.selected = jobs.selected.filter(id => id !== j.id)
+                    if (test) {
+                        jobs.lastTest = { ...result, id: j.id, revision: j.revision, name: j.job_name,
+                            time: new Date().toLocaleTimeString('zh-TW', { hour12: false }) }
+                    } else {
+                        jobs.results[j.id] = result
+                        if (result.success) jobs.selected = jobs.selected.filter(id => id !== j.id)
+                    }
                 }
             } finally { if (epoch === _taskEpoch) jobs.running = null }
         }

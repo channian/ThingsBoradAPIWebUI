@@ -369,8 +369,8 @@ Phase 4「打磨」：P2-5 小項 + P3 依使用者需求挑選
 | 項目 | 狀態 |
 |------|------|
 | Gateway 結構與重名路由 | 已處理清單外層、四階層路徑、同步失敗保留快取與重名時 Site／Zone 選台。正式下架前跨台核對 Tag，待現場複驗。 |
-| 批次同步下架 | 已支援句點與連字號路徑、預演、刪除兩庫設定及 Kepware Tag、依 Job 合併 Reload、失敗續作。待現場驗證。 |
-| 第二台 Gateway 現場驗證 | 使用者確認 Job 地址正確，建點的感測器地址多帶了 Kepware 路徑。已改為 OPC 只補 `ns=2;s=`，待現場複驗。IFIX-OPC 規則待現場核對，Step 6 已改依 Endpoint 選 Job，待現場驗證，詳見 [交接文件第五節 A](HANDOFF.md)。 |
+| 批次同步下架 | 已支援句點與連字號路徑、預演、刪除兩庫設定及 Kepware Tag、依 Job 合併 Reload、失敗續作。K66 現場已完成重新預演與同步刪除。 |
+| 第二台 Gateway 現場驗證 | 使用者確認 Job 地址正確，建點的感測器地址多帶了 Kepware 路徑。已改為 OPC 只補 `ns=2;s=`，待現場複驗。IFIX-OPC 規則待現場核對，Step 6 已由現場確認單支 Job 重載成功，詳見 [交接文件第五節 A](HANDOFF.md)。 |
 | G1 暫存資料不知屬於哪台 Gateway | ✅ 已解決：channel × 棟別/園區對應表交叉檢查自動路由（commit `bc294a8`、`08740ec`、`7c4d171`） |
 | G7 kw-override 整筆覆寫 | ✅ 已解決：改為部分更新（`bc294a8`） |
 | G8 手動 URL 鎖 key 未正規化 | ✅ 已解決：佇列 key 以正規化網址（`083c02c`） |
@@ -378,6 +378,7 @@ Phase 4「打磨」：P2-5 小項 + P3 依使用者需求挑選
 | 同一台忙碌改排隊、可取消、安全鎖 | ✅ 完成（後端 `08740ec`、前端 `7c4d171`） |
 | G2 自訂 CA 憑證對 DB Gateway 無效 | ⏸ 降為低（兩台設定相同）；若現場是「關閉 SSL 驗證」在用才需補 |
 | G3 / G6 | ❎ 不成立（Proxy 相同、同一套 KIS） |
+| Collector Reload 連線與診斷 | 舊版加入 NO_PROXY 後現場驗證通過。新版預設直連，支援獨立代理設定、管理頁實際重載與三個入口共用操作日誌。新版待現場驗收。 |
 | G4 多 Collector Job | 共用 Collector DB，讀取 table_endpoint_map，WebUI 主庫管理 collector_job。已完成分流、結果及重試，主備切換留待後續。 |
 | 資料型態編號對照 | ⚠️ **只有 1=Boolean、7=DWord、8=Float 經使用者在實務上確認**；其餘（2–6、9–15）來自 Gateway 的 PUT 文件，未驗證。前端 Step 3 的 data_type 下拉目前列出全部 1–15（`KW_DATA_TYPES`），後端覆寫端點不限制範圍。建議：預設只提供已確認的型態，其餘標示「未驗證」。（11/22 已完成：Step 3 下拉分「已確認／未驗證」兩組，常數 `KW_DATA_TYPES_CONFIRMED = [1, 7, 8]`，選到未驗證型態只提醒、不禁止；確認視窗會提示筆數） |
 | 舊點 data_type=0 校正 | ✅ **結案（11/23）：目前沒有證據顯示還有資料型態為 0 的點。** 實測抽查：有設定 Scale 的舊點（K27_2F_PMS_PL2_KWH）與沒啟用 Scale 的舊點（K27_2F_HVAC_MAU201_PM_I_C）的 `TAG_DATA_TYPE` 都是 8；使用者先前說的「0」是說錯——實際上是「沒調整 Scale 時，Scale 輸出型態 `TAG_SCALING_SCALED_DATA_TYPE` 的 Kepware 預設值為 9(Double)」，與點位本身的資料型態是各自獨立的欄位。原因也吻合：Step 5 的 PUT 一直都帶 `data_type`（6/14 起；7/27 前固定 8），舊點跑過 Step 5 即已修正。**已完成並保留的後端**（不做前端；萬一日後發現有 0 的點可直接使用）：`POST /api/kw/datatype-check`（檢查唯讀／校正需明確 ids／讀回斷路器）。實測確認：只送 `data_type` 的 PUT 是部分更新（描述／掃描週期／位址／讀寫權限／Scale 皆不受影響）；`PROJECT_ID` 為專案層欄位，每次修改都會變，比對時忽略（已修正）。限制：只能處理暫存表 `tb_status=done` 的列（舊點暫存紀錄已刪除）；若日後真有 0 的點且量大，需另行決定目標清單來源（Gateway 若有「列出 tag」端點，或改用 CSV）。 |

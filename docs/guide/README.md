@@ -4,9 +4,9 @@
 
 ## 版本與畫面來源
 
-手冊對應 `04ae929` 後的四階層同步修正版，Gateway API 對照 `8bb55b3`。按鈕、步驟與權限依 `static/index.html`、`static/js/app.js` 及 `app/main.py`。地址與對應表參照 `app/pg_client.py`、`app/collector_jobs.py`。刪除順序和續作依 `app/tag_delete.py`、`docs/HANDOFF.md` 及相關測試。
+手冊對應 `2c63824` 後的 Collector 連線診斷版，Gateway API 對照 `8bb55b3`。按鈕、步驟與權限依 `static/index.html`、`static/js/app.js` 及 `app/main.py`。地址與對應表參照 `app/pg_client.py`、`app/collector_jobs.py`。刪除順序和續作依 `app/tag_delete.py`、`docs/HANDOFF.md` 及相關測試。
 
-11 張圖取自隔離測試環境的 WebUI，以測試 PostgreSQL、兩個模擬 Gateway 和模擬 Job 操作。重拍時先在沒有該 Channel 的快取和棟別對應時預演 K61 兩筆，記錄錯誤，再到第 3 步同步全部 Gateway 並回到刪除頁重新預演。拍到成功預演即可停止。匯入流程使用一筆 NO 和一筆 YES，確認 Scale 只列後者。畫面說明測試環境的結果，現場 Channel 是否存在及同名情況仍需核對。
+11 張圖取自隔離測試環境的 WebUI，以測試 PostgreSQL、兩個模擬 Gateway 和模擬 Job 操作。重拍時先在沒有該 Channel 的快取和棟別對應時預演 K61 兩筆，記錄錯誤，再到第 3 步同步全部 Gateway 並回到刪除頁重新預演。拍到成功預演即可停止。匯入流程使用一筆 NO 和一筆 YES，確認 Scale 只列後者。第 6 步截圖使用模擬成功回應。管理頁依序測試取消、上游 403 和重載成功，確認取消時無請求，成功時單一 Job 回報 283 點後取圖。畫面說明測試環境的結果，現場 Channel 是否存在及同名情況仍需核對。
 
 ## 更新
 

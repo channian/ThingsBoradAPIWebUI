@@ -1343,7 +1343,7 @@ curl http://localhost:9000/api/tasks/$TASK_ID -H "Authorization: Bearer $TOKEN"
 | `PUT /api/collector/jobs/{id}` | 更新完整設定，同網址時 token 留空可保留舊值。換網址必須重填 |
 | `DELETE /api/collector/jobs/{id}` | 只刪 WebUI 的設定 |
 | `POST /api/collector/routes` | 送出 `{"targets":["Zone1_K3B_PMS","zone8_k88_pms"]}`，回傳 jobs、routes 和 legacy_available |
-| `POST /api/collector/reload` | 送出 `{"job_id":1,"revision":1}`，一次重載一支 Job。revision 可省略，提供時檢查版本 |
+| `POST /api/collector/reload` | 送出 `{"job_id":1,"revision":1}`，一次重載一支 Job。revision 可省略，提供時檢查版本。選填 `source` 為 `manual`（預設）或 `test` |
 
 Job 設定範例
 
@@ -1359,7 +1359,11 @@ Job 名稱和完整網址各自唯一。每個 Endpoint 僅可有一支啟用的
 
 已有 Job 時，省略 body、設定版本過期、停用或備援皆回 409。只有在 Job 表空白時，無 body 的舊呼叫才會使用 `COLLECTOR_RELOAD_URL` 和 `COLLECTOR_RELOAD_TOKEN`。前端只手動選取此模式。
 
-上游請求為 POST，僅帶 `X-Reload-Token` 作驗證，無 body，逾時 30 秒，不跟隨轉址。204、200 純文字 OK、200 JSON 有成功旗標或有效的 total_tags 視為成功，明確失敗優先。其他回應（含空白 200）與連線錯誤回 502，請先查看 Job 日誌再決定是否重試。回應欄位有 `success`、`message`、`http_status`（上游 HTTP 狀態，可為 null）、`content_type`、`elapsed_ms`、`total_tags`。不轉發原始回應或 Token。管理員可在操作日誌查詢 `collector_reload`。
+上游請求為 POST，僅帶 `X-Reload-Token` 作驗證，無 body，逾時 30 秒，不跟隨轉址。204、200 純文字 OK、200 JSON 有成功旗標或有效的 total_tags 視為成功，明確失敗優先。其他回應（含空白 200）與連線錯誤回 502，請先查看 Job 日誌再決定是否重試。回應欄位有 `success`、`message`、`connection`（本次選用 `DIRECT` 或 `PROXY`）、`http_status`（上游 HTTP 狀態，可為 null）、`content_type`、`elapsed_ms`、`total_tags`。不轉發原始回應或 Token。管理員可在操作日誌查詢 `collector_reload`。
+
+- `source=test` 標示管理頁測試，與手動重載使用相同的 admin／operator 權限和啟用中 Primary 限制，確認後**實際重載**。介面傳送所選 Job 的版本。來源僅供記錄，不授予權限，也不改寫匯入進度。
+- `COLLECTOR_USE_PROXY` 未設或為 false 時直接連線。設為 true、1、yes 或 on 時由 Requests 根據環境 Proxy 和 `NO_PROXY` 決定路徑，仍可能顯示 DIRECT。與 Gateway、資料庫連線設定獨立。修改後重啟 WebUI。
+- 操作日誌保留操作者、時間、來源、Job、Endpoint、連線方式、HTTP、格式、耗時、點數及判定訊息。同步下架另記 task ID。尚未收到 HTTP 回應時狀態為空。HTTP 403 只表示上游拒絕，請依連線方式核對代理和 Job 端日誌。
 
 ### 完整流程 curl 腳本範例
 

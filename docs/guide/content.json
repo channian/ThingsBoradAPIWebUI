@@ -1,6 +1,6 @@
 {
   "product": "Kep It Simple",
-  "version": "四階層同步版",
+  "version": "Collector 連線診斷版",
   "name": "使用者手冊",
   "lead": "選擇流程或點選節點，查看點位設定與採集資料的去向。藍色實線表示管理操作，綠色虛線表示採集端的讀寫。",
   "shortcuts": [
@@ -729,6 +729,11 @@
           ]
         ],
         [
+          "note",
+          "如何讀取結果",
+          "DIRECT 表示 WebUI 選用直連，PROXY 表示使用代理。HTTP 顯示上游狀態。若沒有收到 HTTP 回應，先查 Job 日誌確認是否已處理，再決定是否重試。"
+        ],
+        [
           "image",
           "圖 07　逐台查看 Reload 結果，勿以清單總數當作本批新增數。",
           "images/reload.png"
@@ -1032,8 +1037,13 @@
           ]
         ],
         [
+          "warn",
+          "「測試 Reload」會重載全部訂閱",
+          "管理員與操作員可在「設定 → Collector Job 管理」找到啟用中的 Primary，按該列「測試 Reload」。核對名稱與 Endpoint 後才確認。取消不會送出。測試只影響選定的 Job，不會更動第 6 步的結果或繼續未完成的刪除。"
+        ],
+        [
           "image",
-          "圖 11　每個 Collector Job 分別設定 Endpoint ID、角色與 Reload URL。",
+          "圖 11　核對 Job 後再測試。上方顯示最近一次測試結果，包含時間、連線方式、HTTP、耗時與回報點數。",
           "images/jobs.png"
         ],
         [
@@ -1044,7 +1054,34 @@
         [
           "note",
           "查詢重載紀錄",
-          "管理員到「設定」→「操作日誌」→「只看 Reload」核對第 6 步的手動請求。刪除觸發的重載請先看該刪除任務的階段與錯誤。"
+          "管理員到「設定 → 操作日誌 → 只看 Reload」，依時間、使用者、Job 與 Endpoint 核對管理頁測試、手動重載和同步刪除。下架作業可用任務 ID 對照。點數是 Job 回報的總數，沒有回報時顯示「—」。"
+        ],
+        [
+          "table",
+          "管理員核對 WebUI 連線設定",
+          [
+            [
+              "連線需求",
+              "WebUI 的 .env 設定"
+            ],
+            [
+              "全部直連",
+              "`COLLECTOR_USE_PROXY=false` 為預設值，顯示 DIRECT。所有 Job、舊單機與同步刪除都適用，與 Kepware 的 KW_GW_USE_PROXY 分開。"
+            ],
+            [
+              "沿用環境代理",
+              "設為 `COLLECTOR_USE_PROXY=true`。實際採用代理會顯示 PROXY。未設定適用代理或主機在例外清單時仍顯示 DIRECT。"
+            ],
+            [
+              "部分主機直連",
+              "使用代理時，將主機名稱或 IP 加入 `NO_PROXY` 清單，使用逗號分隔，例如 localhost,127.0.0.1,job.example.test。保留原有項目。"
+            ]
+          ]
+        ],
+        [
+          "note",
+          "套用設定",
+          "先確認沒有排隊中或執行中的任務，再重新啟動 WebUI。啟動服務若已有同名環境變數，會優先使用該值。切勿將含密鑰的 .env 檔附在回報中。"
         ]
       ]
     }
@@ -1207,11 +1244,23 @@
     },
     {
       "group": "PG 與 Job",
-      "symptom": "Reload 逾時、拒絕連線或 401 / 403",
+      "symptom": "Reload HTTP 403，PowerShell 成功但 WebUI 被拒絕",
+      "cause": "兩個程式即使在同一台主機，也可能使用不同的代理或認證。403 可能由代理或 Job 回傳。",
+      "steps": [
+        "先核對 Job、主機、連接埠和 /reload 路徑。查看操作日誌中該筆的時間、DIRECT 或 PROXY 與 HTTP 狀態，對照 Job 端紀錄。",
+        "若為 PROXY，請管理員確認該內網主機是否應直連。全部 Job 都應直連時可用 COLLECTOR_USE_PROXY=false。其他 Job 需要代理時，保留 true，將要直連的 Job 主機追加至 NO_PROXY。",
+        "若顯示 DIRECT 仍有 403，請確認服務端的來源限制、權限與已儲存的 Reload Token。回報時只提供去識別資訊。",
+        "套用環境設定後重啟 WebUI。若只需驗證連線，確認可重載後再選一支 Job 測試。若下架中斷，請用原清單重新預演、核對並續作，不要清除進度表。"
+      ],
+      "page": "settings"
+    },
+    {
+      "group": "PG 與 Job",
+      "symptom": "Reload 逾時、拒絕連線或 401",
       "cause": "資料庫和 Reload API 各有連線設定與權限。",
       "steps": [
         "逾時先請管理員從 WebUI 主機確認 Job 服務、連接埠和路徑，再查 Job 是否已處理。",
-        "遇到 401 或 403 核對該 Job 的 Reload Token 和權限。勿將 Token 貼到回報中。"
+        "遇到 401 請核對該 Job 的 Reload Token 和權限。勿將 Token 貼到回報中。"
       ],
       "page": "settings"
     },

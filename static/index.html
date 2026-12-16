@@ -648,6 +648,7 @@
                                             <template v-else-if="jobs.results[j.id]">
                                                 <span class="pill" :class="jobs.results[j.id].success ? 'pill-ok' : 'pill-err'">{{ jobs.results[j.id].message }}</span>
                                                 <div>
+                                                    <span v-if="jobs.results[j.id].connection">{{ jobs.results[j.id].connection }} · </span>
                                                     <span v-if="jobs.results[j.id].http_status">HTTP {{ jobs.results[j.id].http_status }} · </span>
                                                     <span v-if="jobs.results[j.id].elapsed_ms != null">{{ jobs.results[j.id].elapsed_ms }} ms</span>
                                                     <span v-if="jobs.results[j.id].total_tags != null"> · 共 {{ jobs.results[j.id].total_tags }} 點</span>
@@ -1069,22 +1070,41 @@
                 <div v-if="canOperate" class="kis-card">
                     <div class="kis-card-head">
                         <div class="kis-card-title">Collector Job 管理</div>
-                        <button v-if="auth.role === 'admin'" class="btn btn-outline btn-sm" @click="editJob()">新增 Job</button>
+                        <button v-if="auth.role === 'admin'" class="btn btn-outline btn-sm" @click="editJob()" :disabled="jobs.running !== null">新增 Job</button>
                     </div>
-                    <div class="gw-hint">Endpoint ID 請依各支 Collector Job 的 .env 填寫。每個 Endpoint 只能啟用一支 Primary，Standby 不會收到 Reload。</div>
+                    <div class="gw-hint">Endpoint ID 請依各支 Collector Job 的 .env 填寫。每個 Endpoint 只能啟用一支 Primary。測試會實際重載該 Job 的全部訂閱。</div>
+                    <div v-if="jobs.lastTest" class="banner" :class="jobs.lastTest.success ? 'ok' : 'err'" role="status">
+                        <div class="banner-body">
+                            <h4>{{ jobs.lastTest.name }} · {{ jobs.lastTest.message }}</h4>
+                            <p>測試時間 {{ jobs.lastTest.time }}
+                                <span v-if="jobs.lastTest.connection"> · {{ jobs.lastTest.connection }}</span>
+                                <span v-if="jobs.lastTest.http_status"> · HTTP {{ jobs.lastTest.http_status }}</span>
+                                <span v-if="jobs.lastTest.elapsed_ms != null"> · {{ jobs.lastTest.elapsed_ms }} ms</span>
+                                <span v-if="jobs.lastTest.total_tags != null"> · 共 {{ jobs.lastTest.total_tags }} 點</span>
+                            </p>
+                        </div>
+                    </div>
                     <div v-if="jobs.error" class="banner err">{{ jobs.error }}</div>
                     <div v-else-if="!jobs.list.length" class="gw-hint">{{ jobs.loading ? '載入中…' : '尚未設定 Collector Job' }}</div>
                     <div v-else class="tbl-wrap">
                         <table>
-                            <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th v-if="auth.role === 'admin'">操作</th></tr></thead>
+                            <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th>操作</th></tr></thead>
                             <tbody><tr v-for="j in jobs.list" :key="j.id">
                                 <td>{{ j.job_name }}</td><td class="td-mono">{{ j.endpoint_id }}</td>
                                 <td class="td-mono">{{ j.reload_url }}</td><td>{{ j.role === 'primary' ? 'Primary' : 'Standby' }}</td>
                                 <td><span class="pill" :class="j.enabled ? 'pill-ok' : 'pill-muted'">{{ j.enabled ? '啟用' : '停用' }}</span></td>
                                 <td>{{ j.description }}</td>
-                                <td v-if="auth.role === 'admin'">
-                                    <button class="btn btn-outline btn-sm" @click="editJob(j)">編輯</button>
-                                    <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="changeJob(j,true)">刪除</button>
+                                <td>
+                                    <div style="display:flex;align-items:center;gap:6px">
+                                        <button v-if="j.enabled && j.role === 'primary'" class="btn btn-outline btn-sm"
+                                                :disabled="jobs.running !== null || jobs.loading || pgDerive.executing || delState.executing"
+                                                @click="reloadCollector(j, true)">{{ jobs.running === j.id ? '重載中…' : '測試 Reload' }}</button>
+                                        <span v-else class="pill pill-muted">不可重載</span>
+                                        <template v-if="auth.role === 'admin'">
+                                            <button class="btn btn-outline btn-sm" :disabled="jobs.running !== null" @click="editJob(j)">編輯</button>
+                                            <button class="btn btn-outline btn-sm" :disabled="jobs.running !== null" style="color:var(--err)" @click="changeJob(j,true)">刪除</button>
+                                        </template>
+                                    </div>
                                 </td>
                             </tr></tbody>
                         </table>

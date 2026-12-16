@@ -6,6 +6,12 @@
 
 下載 [互動式 HTML 手冊](docs/USER_MANUAL.html) 後用瀏覽器離線開啟。按 Ctrl K 可搜尋操作步驟或錯誤代碼。手冊包含可切換流程的架構圖，也可單獨查看[完整架構圖](docs/ARCHITECTURE.svg)。更新方式請見[手冊維護與 Skill](docs/guide/README.md)。
 
+## Collector 重載
+
+WebUI 預設使用 `COLLECTOR_USE_PROXY=false`，所有 Job 直接連線。原本依賴代理的部署，升級前請設為 `true`，沿用環境 Proxy 與 `NO_PROXY`，再重新啟動 WebUI。此設定獨立於 `KW_GW_USE_PROXY`。
+
+管理員與操作員可到「設定 → Collector Job 管理」核對啟用的 Primary，按「測試 Reload」並確認。**這會實際重載該 Job 的全部訂閱。** 管理員到「設定 → 操作日誌 → 只看 Reload」檢查時間、操作者、來源、Job、連線方式、HTTP 狀態、耗時及回報點數。
+
 ## 批次同步刪除
 
 在「刪除」上傳[雙欄 CSV](#刪除用-csv)，先按「預演刪除」，核對 Gateway、Channel、Device、群組、Tag 名稱、目標表和 Job。預演不連線現場設備。

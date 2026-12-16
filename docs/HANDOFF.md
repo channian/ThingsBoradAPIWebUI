@@ -16,7 +16,7 @@
    pg_ctlcluster 16 main start                     # 容器重啟後 PostgreSQL 一定是停的
    su postgres -c "psql -c \"CREATE ROLE kis_test LOGIN CREATEDB PASSWORD 'kis_test_pw'\""
    su postgres -c "psql -c \"CREATE DATABASE kis_test OWNER kis_test\""
-   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 743 passed
+   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 752 passed
    ```
 3. **⚠️ 看到「N skipped」就代表資料庫沒起來、DB 測試沒有真的跑**（我在這次工作中因此被騙過好幾次）。`pg_isready` 不通就先起資料庫，再重跑，**不要拿 skipped 當驗證**。
 4. 讀：`CLAUDE.md`（架構、導出規則、所有機制的「為什麼」）→ 本文件 → `docs/PLAN_optimization_roadmap.md` 的 **§八、§九 與最後的「狀態總覽」**。
@@ -32,7 +32,7 @@
 六步驟匯入流程：CSV 上傳 → 暫存 → Kepware 建點 → PG 正式表（+Collector DB）→ Kepware Scale → Collector Reload，另有批次刪除、查詢、IO Mapping。
 （專案曾是 ThingsBoard+Kepware 混合，已改純 Kepware，部分識別字仍帶 `tb_` 前綴，見 CLAUDE.md 的 glossary，**不是 bug**。）
 
-第二台 Gateway 回報後的版本共有 30 個測試檔，743 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
+第二台 Gateway 回報後的版本共有 30 個測試檔，752 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
 
 ---
 
@@ -79,9 +79,9 @@
 | 項目 | 現場觀察與待核對事項 |
 |---|---|
 | 暫存表 | 已修正換篩選條件後沿用舊頁碼的問題，並忽略較舊的查詢回應。Chromium 用模擬 API 從 86 筆第 2 頁切到建點 pending，確認 36 筆明細可見。 |
-| Job API Reload | 現場確認 .env 沿用 localhost。原先對非 JSON 回應直接解析，會報 Expecting value 並顯示 502。已改成多 Job 管理，保留上游 HTTP 狀態與耗時，待現場驗證。 |
+| Job API Reload | 現場確認 .env 沿用 localhost。原先對非 JSON 回應直接解析，會報 Expecting value 並顯示 502。已改成多 Job 管理，保留上游 HTTP 狀態與耗時。現場已驗證 Step 6 成功。 |
 | 建點與 Collector 地址 | 現場確認 Collector Job 地址正確。修正 Step 3 多加建點路徑的問題。OPC、OPC-UA、IGS 僅對 CSV 的 I/O ADDRESS 補一次 `ns=2;s=`。IFIX-OPC 暫歸入 IFIX，建點用原始 I/O 地址，仍待現場範例確認。 |
-| 同步下架 | K66 的句點路徑和舊連字號路徑皆可預演。直接刪除 Collector 訂閱、按 Job Reload、刪除 Kepware Tag 和主庫正式列，保留歷史與暫存。已用兩個測試庫、模擬 Gateway 與 Job 驗證，待現場複驗。 |
+| 同步下架 | K66 的句點路徑和舊連字號路徑皆可預演。直接刪除 Collector 訂閱、按 Job Reload、刪除 Kepware Tag 和主庫正式列，保留歷史與暫存。現場 K66 清單在修正代理設定後重新預演、續作成功。 |
 | Scale | 網頁 Step 5 推導與執行都帶 `enabled_only=true`，NO 不進作業區，暫存狀態保持原樣。 |
 
 **結構同步與下架修正（對照 KepwareAPIWeb 8bb55b3）**
@@ -89,7 +89,7 @@
 - 升級後先逐台同步，展開「查看 Channel 清單」。舊版錯存的 data、message、success 會在該台同步成功時替換。若顯示同步失敗，請先排除原因，舊快取可能已失效。
 - 現場確認為 Channel → Device → Group → Group。KIS 內部及 Collector 使用句點，獨立 Gateway 群組欄位用斜線。未變更資料庫結構，未啟用自動備援。
 - 刪除讀取主庫正式列的 site、zone。多台同名時只允許對應到含該 Channel 的台，site 優先。正式下架前先讀回 Tag，任何一台核對失敗，本批不會解除新訂閱。一般 404／500 不可當作已刪除。
-- 先在兩台核對 K61P1WWWT 的歸屬，再預演 K61 清單。Gateway 版本、群組讀取權限和實際 Collector 重載仍需現場驗收。
+- 先在兩台核對 K61P1WWWT 的歸屬，再預演 K61 清單。其餘 Gateway 版本、群組讀取權限與跨 Job 案例仍需按部署環境驗收。
 
 **同步下架驗收**
 
@@ -115,7 +115,16 @@ Channel 取 SCADA Node Name `K61P1PMS`，Device 取 System `PMS`，群組為 `3F
 
 **Step 6 多 Job 設定與驗收**
 
-現場每台 Gateway 各有一支 Collector Job。共用 Collector DB，依 Zone 分工。新版本仍需現場驗證建點感測器地址與 Reload。
+現場每台 Gateway 各有一支 Collector Job。共用 Collector DB，依 Zone 分工。
+
+**現場已確認（2c63824）**　同一台開發機的 PowerShell 呼叫成功，WebUI 卻收到上游 403，Python 對該網址選用 PROXY。僅更新其他環境設定仍失敗，將 Job 主機加入 `NO_PROXY` 後，Step 6 與 K66 原清單重新預演、同步刪除續作均已分別驗證成功。未取得代理端日誌，無法判定 403 由哪一層產生。
+
+**本次更新（待現場複驗）**　WebUI `COLLECTOR_USE_PROXY=false` 預設直連，所有 Job、舊版單機和下架共用。原本需要代理者升級前改為 `true`，按需求保留 `NO_PROXY`。部署環境已有同名變數時優先於 .env。確認沒有執行中工作再重啟。無需修改資料表或清除下架紀錄。
+
+- 管理員、操作員在「設定 → Collector Job 管理」挑一支已啟用的 Primary，核對名稱與 Endpoint，按「測試 Reload」並確認。會實際重讀整份訂閱。確認回應的 DIRECT／PROXY、HTTP 狀態和點數，避免無故重複重載。
+- 管理員到「操作日誌 → 只看 Reload」查詢管理頁測試、手動重載與同步刪除。下架紀錄含任務 ID，方便追查續作。測試按鈕不會推進下架進度。
+
+**部署清單**
 
 1. 升級時保留既有 `KW_ENCRYPT_KEY`。WebUI 啟動時在主庫建立 `collector_job`，需包含 `app/migrations/001_collector_job.sql` 和 `002_tag_delete_pending.sql`，後者建立主庫下架進度表。若服務帳號無建表權限，由部署時的遷移帳號事先套用。Collector DB 需要能查詢 `table_endpoint_map(target_table, endpoint_id)`，WebUI 不會改動對照表。
 2. 管理員從「設定 → Collector Job 管理」填寫每支 Job 的實際名稱、對應 .env 中的 endpoint_id、完整 Reload URL、Token。不要推測 IP 對應哪個 Endpoint。每個 Endpoint 只允許一支啟用中的 Primary。Standby 只登記，未實作自動接手。
@@ -193,7 +202,7 @@ P1-4 前端 `_apiFetch` 統一（目前用 monkey-patch `window.fetch`）、P2-2
 ## 八、驗證能力與限制
 
 **可以做的**
-- `pytest`（743 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
+- `pytest`（752 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
 - **真實瀏覽器驗證**：沙盒預裝 Chromium（`/opt/pw-browsers/chromium`，**不要執行 `playwright install`**）。做法：另建一個 venv 安裝 playwright（不要動專案的 `.venv`）、在同一個行程內用 uvicorn 啟動 `app.main:app`、把 `KepwareGatewayClient` 換成 `make_fake_kepware_client({URL: state})`、測試庫**只能用 `kis_pytest_ui`**（用完刪除）。
 
 **已經不在了（容器重建時遺失，因為當時放在暫存區、沒進 repo）**

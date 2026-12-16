@@ -44,6 +44,7 @@ class RouteRequest(BaseModel):
 class ReloadRequest(BaseModel, extra="forbid"):
     job_id: int = Field(gt=0)
     revision: Optional[int] = None
+    source: Literal["manual", "test"] = "manual"
 
 
 def resolve_targets(pg, targets, jobs):
@@ -80,12 +81,16 @@ def resolve_targets(pg, targets, jobs):
     return routes
 
 
-def _interpret(response):
+def _interpret(response, connection):
     """只回傳已知欄位，避免代理錯誤頁、原始例外或權杖進入回應和日誌。"""
     status = response.status_code
     if not 200 <= status < 300:
-        reason = {401: "驗證失敗，請核對 Token", 403: "拒絕存取，請核對權限與 Token",
-                  404: "找不到 Reload 路徑"}.get(status, "請確認 Job API 狀態")
+        reason = {
+            401: "驗證失敗，請核對 Token",
+            403: ("拒絕存取，請核對 Proxy、NO_PROXY 與 Job 權限及 Token"
+                  if connection == "PROXY" else "拒絕存取，請核對 Job 權限與 Token"),
+            404: "找不到 Reload 路徑",
+        }.get(status, "請確認 Job API 狀態")
         return False, f"上游 HTTP {status}，{reason}", None
     if status == 204 or (status == 200 and response.content.strip().lower() == b"ok"):
         return True, "Reload 成功", None
@@ -111,16 +116,29 @@ def send_reload(url, token):
     start = time.monotonic()
     status, count, media = None, None, ""
     success = False
+    connection = "DIRECT"
     try:
-        response = requests.post(url, headers={"X-Reload-Token": token},
-                                 timeout=30, allow_redirects=False)
+        with requests.Session() as session:
+            # 每次獨立選路，不改程序環境。避免 ALL_PROXY 或系統設定再次覆寫直連。
+            session.trust_env = False
+            session.verify = os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE") or True
+            if os.getenv("COLLECTOR_USE_PROXY", "").strip().lower() in ("true", "1", "yes", "on"):
+                session.proxies = requests.utils.get_environ_proxies(url)
+                if requests.utils.select_proxy(url, session.proxies):
+                    connection = "PROXY"
+            response = session.post(url, headers={"X-Reload-Token": token},
+                                    timeout=30, allow_redirects=False)
         status = response.status_code
         kind = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
         media = kind if kind in ("text/plain", "application/json", "text/html") else "other"
-        success, message, count = _interpret(response)
+        success, message, count = _interpret(response, connection)
+    except requests.exceptions.ProxyError:
+        message = "無法連線 Proxy，請核對代理設定及 NO_PROXY"
+    except requests.exceptions.SSLError:
+        message = "TLS 連線失敗，請核對 Job 憑證及信任鏈"
     except requests.Timeout:
         message = "等待 Job 逾時，請先核對是否已重載"
-    except requests.RequestException:
+    except (requests.RequestException, OSError, ValueError):
         message = "無法連線 Job，請確認網址與網路設定"
-    return dict(success=success, message=message, http_status=status, content_type=media,
+    return dict(success=success, message=message, connection=connection, http_status=status, content_type=media,
                 total_tags=count, elapsed_ms=round((time.monotonic() - start) * 1000))

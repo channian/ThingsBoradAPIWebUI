@@ -1904,12 +1904,25 @@ def _delete_reload_config(route):
         raise DeleteError("Job Token 無法解密，請先確認設定")
 
 
-def _delete_reload(route):
-    result = send_reload(*_delete_reload_config(route))
-    log.info("同步刪除 Reload job_id=%s endpoint=%s HTTP=%s elapsed_ms=%s success=%s",
-             route["job_id"], route["endpoint_id"], result["http_status"],
-             result["elapsed_ms"], result["success"])
+def _logged_reload(url, token, label, username, ip):
+    """只記錄已篩選的診斷欄位。日誌異常不可讓已完成的重載被當成失敗。"""
+    result = send_reload(url, token)
+    count = result["total_tags"]
+    detail = (f"{label} 連線={result['connection']} HTTP={result['http_status'] or '—'} "
+              f"格式={result['content_type'] or '—'} 耗時={result['elapsed_ms']}ms "
+              f"點數={count if count is not None else '—'} {result['message']}")
+    log.log(logging.INFO if result["success"] else logging.WARNING, "[collector_reload] %s", detail)
+    try:
+        pg_client.add_activity_log(username, "collector_reload", detail, ip)
+    except Exception as exc:
+        log.warning("Reload 操作日誌寫入失敗 (%s)", type(exc).__name__)
     return result
+
+
+def _delete_reload(route, view):
+    label = (f"同步刪除 task={view.id} Job ID={route['job_id']} "
+             f"{route['job_name']} Endpoint={route['endpoint_id']}")
+    return _logged_reload(*_delete_reload_config(route), label, view.params["username"], view.params["ip"])
 
 
 def _check_delete_targets(view, part, client, batch):
@@ -1987,7 +2000,8 @@ def _delete_worker(parts, batch, sync_only):
                     for route in {r["job"]["job_id"]: r["job"] for r in batch.values() if r["job"]}.values():
                         _delete_reload_config(route)
                     if not view.cancelled:
-                        tag_delete.unsubscribe(pg_client, batch, _delete_reload, lambda: view.cancelled)
+                        tag_delete.unsubscribe(pg_client, batch, lambda route: _delete_reload(route, view),
+                                               lambda: view.cancelled)
                 except DeleteError as exc:
                     failure = str(exc)
                 except Exception as exc:
@@ -2132,7 +2146,8 @@ async def kw_delete_batch(req: KwBatchDeleteRequest, request: Request,
                 or preview.params["username"] != username or preview.params.get("fingerprint") != fingerprint):
             raise HTTPException(409, "請先完成相同清單的預演，確認 Gateway、Job 與兩庫資料未變更")
     params = dict(dry_run=req.dry_run, delay=req.delay, batch_size=req.batch_size,
-                  batch_pause=req.batch_pause, username=username, fingerprint=fingerprint)
+                  batch_pause=req.batch_pause, username=username, fingerprint=fingerprint,
+                  ip=request.client.host if request.client else "")
     result = _dispatch_gateway_job("kw_delete", "(Kepware 批次刪除)", params, plan,
                                    _delete_worker(plan.parts, batch, req.sync_only), dry_run=req.dry_run)
     if preview:
@@ -3172,7 +3187,7 @@ def collector_reload(request: Request, req: Optional[ReloadRequest] = None,
         token = os.getenv("COLLECTOR_RELOAD_TOKEN", "").strip()
         if not url or not token:
             raise HTTPException(400, "請設定 Collector Job 或單機 COLLECTOR_RELOAD_URL、COLLECTOR_RELOAD_TOKEN")
-        label = "單機 .env"
+        label = "手動重載 單機 .env"
     else:
         job = pg_client.get_collector_job(req.job_id)
         if not job:
@@ -3181,7 +3196,8 @@ def collector_reload(request: Request, req: Optional[ReloadRequest] = None,
             raise HTTPException(409, "只允許重載啟用中的 Primary Job")
         if req.revision is not None and req.revision != job["revision"]:
             raise HTTPException(409, "Job 已修改，請重新載入清單")
-        label = f"Job ID={req.job_id} Endpoint={job['endpoint_id']}"
+        source = "管理頁測試" if req.source == "test" else "手動重載"
+        label = f"{source} Job ID={req.job_id} {job['job_name']} Endpoint={job['endpoint_id']}"
         url = job["reload_url"]
         try:
             token = _decrypt_password(job["token_enc"])
@@ -3189,12 +3205,8 @@ def collector_reload(request: Request, req: Optional[ReloadRequest] = None,
             _log_activity(request, user, "collector_reload", f"{label} Token 解密失敗")
             raise HTTPException(400, "Job Token 無法解密，請確認 KW_ENCRYPT_KEY 並重新輸入 Token")
 
-    result = send_reload(url, token)
-    detail = (f"{label} {result['message']} HTTP={result['http_status']} "
-              f"格式={result['content_type']} 耗時={result['elapsed_ms']}ms 筆數={result['total_tags']}")
-    _log_activity(request, user, "collector_reload", detail)
+    result = _logged_reload(url, token, label, user["sub"], request.client.host if request.client else "")
     if not result["success"]:
-        log.warning("[collector_reload] %s", detail)
         # 上游 401 不可觸發 WebUI 全域 401 登出。
         return JSONResponse(status_code=502, content={**result, "detail": result["message"]})
     return result

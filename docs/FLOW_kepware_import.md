@@ -298,6 +298,8 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 - WebUI 主庫 `collector_job` 儲存各支 Job 設定，Token 使用 `KW_ENCRYPT_KEY` 加密。管理員維護，operator 也能查詢和重載。
 - `target_table` → Collector DB 唯讀 `table_endpoint_map` → `endpoint_id` → 啟用中的 Primary Job。表名只在查詢時忽略大小寫，無法唯一對應時提示。Endpoint ID 取自各支 Job 的 .env，與 Gateway 主鍵分開。
 - Step 6 依本頁最近一次成功寫入的點位預選 Job。每支只送一次，需按鈕確認，失敗可單獨重試。沒有匯入紀錄也能手動選取。網頁重整清空上次統計。
+- 「設定 → Collector Job 管理」的「測試 Reload」會在確認後重載指定 Primary 的全部訂閱。與 Step 6 的結果分開顯示，亦不會推進下架。
+- `COLLECTOR_USE_PROXY=false` 預設直連。需要代理時設為 true，搭配部署環境的 Proxy 與 NO_PROXY。管理員在「操作日誌 → 只看 Reload」核對來源與實際選用的 DIRECT 或 PROXY。
 - `POST /api/collector/reload` 帶 job_id、revision，後端向選定的 Job POST，使用 X-Reload-Token，無 body，逾時 30 秒。結果寫入操作日誌。上游失敗回 502 並附原始 HTTP 狀態碼，完整規格見 [API_SCHEMA](../API_SCHEMA.md)。
 
 ---

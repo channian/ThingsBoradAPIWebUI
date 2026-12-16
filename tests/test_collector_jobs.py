@@ -102,7 +102,7 @@ def test_missing_map_is_read_only_and_no_implicit_fallback(api_client, monkeypat
     monkeypatch.setenv("COLLECTOR_RELOAD_URL", "http://localhost:8080/reload")
     monkeypatch.setenv("COLLECTOR_RELOAD_TOKEN", "dummy")
     post = Mock(return_value=reply(200, b'{"total_tags":0}'))
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
     assert api_client.post(RELOAD, headers=OP).json()["total_tags"] == 0
     post.reset_mock()
     for i, config in enumerate(({"enabled": False}, {"role": "standby"})):
@@ -121,7 +121,7 @@ def test_job_token_isolation_http_diagnostics_and_redaction(api_client, monkeypa
     a = create(api_client)
     b = create(api_client, endpoint="kep178")
     post = Mock(side_effect=[reply(401, b"secret-kep179"), reply(200, b'{"success":true,"total_tags":36}')])
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
     assert api_client.post(RELOAD, headers=auth("user"), json={"job_id": a}).status_code == 403
     assert api_client.post(RELOAD, headers=OP, json={"job_id": b, "revision": 2}).status_code == 409
     failed = api_client.post(RELOAD, headers=OP, json={"job_id": a})
@@ -144,7 +144,7 @@ def test_job_token_isolation_http_diagnostics_and_redaction(api_client, monkeypa
 def test_key_change_and_timeout_do_not_leak_token(api_client, monkeypatch):
     jid = create(api_client)
     post = Mock(side_effect=requests.Timeout("secret-kep179"))
-    monkeypatch.setattr(requests, "post", post)
+    monkeypatch.setattr(requests.Session, "post", post)
     with monkeypatch.context() as patch:
         patch.setenv("KW_ENCRYPT_KEY", "different")
         failed = api_client.post(RELOAD, headers=OP, json={"job_id": jid})
@@ -164,6 +164,75 @@ def test_key_change_and_timeout_do_not_leak_token(api_client, monkeypatch):
     (302, b"", False), (500, b'{"success":true}', False),
 ])
 def test_reload_responses(monkeypatch, status, body, expected):
-    monkeypatch.setattr(requests, "post", Mock(return_value=reply(status, body)))
+    monkeypatch.setattr(requests.Session, "post", Mock(return_value=reply(status, body)))
     result = send_reload("http://test.invalid/reload", "dummy")
     assert result["success"] is expected and result["http_status"] == status
+
+
+@pytest.mark.parametrize("setting,proxy,excluded,expected", [
+    (None, "ALL_PROXY", False, "DIRECT"),
+    ("false", "HTTP_PROXY", False, "DIRECT"),
+    ("true", "HTTP_PROXY", False, "PROXY"),
+    ("true", "ALL_PROXY", True, "DIRECT"),
+    ("on", "ALL_PROXY", False, "PROXY"),
+    ("1", "HTTPS_PROXY", False, "PROXY"),
+])
+def test_reload_proxy_selection(monkeypatch, setting, proxy, excluded, expected):
+    # 在 requests 選定傳輸方式後攔下，包含系統 ALL_PROXY 和 NO_PROXY 的影響。
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "COLLECTOR_USE_PROXY"):
+        for key in (name, name.lower()):
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("KW_GW_USE_PROXY", "false" if setting else "true")
+    if setting:
+        monkeypatch.setenv("COLLECTOR_USE_PROXY", setting)
+    monkeypatch.setenv(proxy, "http://proxy-secret@test.invalid:8123")
+    if excluded:
+        monkeypatch.setenv("NO_PROXY", "job.test")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/trusted/test.pem")
+    url = ("https" if proxy == "HTTPS_PROXY" else "http") + "://job.test/reload"
+    def intercept(self, request, **kwargs):
+        selected = requests.utils.select_proxy(request.url, kwargs["proxies"])
+        assert bool(selected) == (expected == "PROXY")
+        assert request.headers["X-Reload-Token"] == "dummy"
+        assert kwargs["verify"] == "/trusted/test.pem"
+        return reply(200, b'{"status":"ok","total_tags":283}')
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", intercept)
+    result = send_reload(url, "dummy")
+    assert result["connection"] == expected and result["total_tags"] == 283
+    assert "proxy-secret" not in str(result)
+
+
+def test_management_reload_diagnostics(api_client, monkeypatch, caplog):
+    jid = create(api_client)
+    monkeypatch.setenv("COLLECTOR_USE_PROXY", "true")
+    monkeypatch.setattr(requests.utils, "get_environ_proxies",
+                        lambda url: {"http": "http://proxy-secret@test.invalid"})
+    post = Mock(side_effect=[reply(403, b"private-response"), requests.exceptions.ProxyError("raw-error")])
+    monkeypatch.setattr(requests.Session, "post", post)
+    body = dict(job_id=jid, revision=1, source="test")
+    for invalid in (dict(source="delete"), dict(reload_url="http://bad"), dict(token="bad")):
+        assert api_client.post(RELOAD, headers=OP, json={**body, **invalid}).status_code == 422
+    assert api_client.post(RELOAD, headers=auth("user"), json=body).status_code == 403
+    assert api_client.post(RELOAD, headers=OP, json=dict(body, revision=2)).status_code == 409
+    post.assert_not_called()
+    failed = api_client.post(RELOAD, headers=OP, json=body)
+    assert failed.status_code == 502 and failed.json()["connection"] == "PROXY"
+    assert "NO_PROXY" in failed.text
+    error = api_client.post(RELOAD, headers=ADMIN, json=body)
+    assert error.status_code == 502 and "無法連線 Proxy" in error.text
+    assert post.call_count == 2
+    logs = api_client.post("/api/admin/logs/query", headers=ADMIN, json={"action": "collector_reload"})
+    assert logs.json()["total"] == 2
+    for field in ("管理頁測試", "Job-kep179", "PROXY", "HTTP=403", "耗時=", "t-operator"):
+        assert field in logs.text
+    for secret in ("private-response", "proxy-secret", "secret-kep179", "raw-error"):
+        assert secret not in failed.text + error.text + logs.text + caplog.text
+
+
+def test_manual_reload_survives_log_error(api_client, monkeypatch, caplog):
+    jid = create(api_client)
+    monkeypatch.setattr(requests.Session, "post", Mock(return_value=reply(200, b'{"total_tags":0}')))
+    monkeypatch.setattr(main.pg_client, "add_activity_log", Mock(side_effect=RuntimeError("raw-error")))
+    response = api_client.post(RELOAD, headers=OP, json={"job_id": jid})
+    assert response.status_code == 200 and response.json()["total_tags"] == 0
+    assert "操作日誌寫入失敗" in caplog.text and "raw-error" not in caplog.text
