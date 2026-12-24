@@ -336,13 +336,12 @@ def test_step3_two_gateways_each_warning_carries_its_own_gateway_name(
 @pytest.mark.needs_db
 def test_step3_failed_and_already_exists_rows_never_produce_warnings(
         api_client, admin_headers, monkeypatch, make_state):
-    """409「已存在」沒有回傳值、500 失敗：都不處理 not_applied（即使假 Kepware 預設了含 not_applied 的回傳，
-    例外也先於回傳生效）；它們的判定不變：409＝成功、500＝失敗。只有真正成功且帶 not_applied 的列才有警告。"""
+    """500、409 皆不得當作成功或產生未套用警告，只有真正成功的列才記錄。"""
     gw = make_gateway("GW-A")
-    for tag in ("N_OK", "N_409", "N_500"):
+    for tag in ("N_OK", "N_500", "N_409"):
         seed_kw_row(tag, "CH1")
     state = make_state()
-    for tag in ("N_OK", "N_409", "N_500"):
+    for tag in ("N_OK", "N_500", "N_409"):
         state.set_create_response(tag, REAL_RESPONSE)
     state.queue_create_tag_error("N_409", http_error(409))
     state.queue_create_tag_error("N_500", http_error(500))
@@ -350,11 +349,11 @@ def test_step3_failed_and_already_exists_rows_never_produce_warnings(
 
     task_id, result = _run_kw(api_client, admin_headers, gateway_id=gw["id"])
     s = result["summary"]
-    assert (s["success"], s["fail"], s["skip"]) == (2, 1, 0), s
-    assert [e["name"] for e in s["errors"]] == ["N_500"]
+    assert (s["success"], s["fail"], s["skip"]) == (1, 2, 0), s
+    assert [e["name"] for e in s["errors"]] == ["N_500", "N_409"]
     assert [d["tag_name"] for d in s["details"]] == ["N_OK"]
-    assert (status_of("N_OK"), status_of("N_409"), status_of("N_500")) == ("done", "done", "pending")
-    assert _results(task_id)["N_409"] == ("success", "已存在")
+    assert (status_of("N_OK"), status_of("N_409"), status_of("N_500")) == ("done", "pending", "pending")
+    assert _results(task_id)["N_409"][0] == "fail"
 
 
 @pytest.mark.needs_db

@@ -262,7 +262,7 @@ def test_changed_endpoint_blocks_retry(api_client, setup):
 
 
 def test_pending_stops_recreation(api_client, setup):
-    from tests.exec_helpers import seed_kw_row, post_kw
+    from tests.exec_helpers import seed_kw_row, post_kw, post_pg
     uid, first, second, reload = setup
     reload.return_value = reply(503, b"")
     tid, _ = run(api_client, uid)
@@ -273,7 +273,7 @@ def test_pending_stops_recreation(api_client, setup):
     assert poll_task(api_client, OP, resp.json()["task_id"])["summary"]["fail"] == 1
     assert not second.create_tag_calls
     PG.upsert_tb_profile("K66P1WWWT-WWWT-B1F-WWWT", "extra")
-    resp = api_client.post("/api/pg/execute/pg", headers=OP, json={})
+    resp = post_pg(api_client, OP)
     assert resp.status_code == 409 and "下架" in resp.text
     assert tables() == [[], [(TAG,)]]
 

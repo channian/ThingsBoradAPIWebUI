@@ -104,12 +104,34 @@ def upload_delete_csv(api_client, headers, names, type_="CH1-DEV1-2F.CHS"):
 
 # ── 請求捷徑 ─────────────────────────────────────────────────
 
+def preview_body(api_client, headers, url, body):
+    """舊有流程測試也透過真正的推導 API 取得憑證，明確傳入的預覽不可自動更新。"""
+    if "preview_token" in body:
+        return body
+    params = {k: body[k] for k in ("ids", "gateway_id", "enabled_only", "kw_gw_url", "kw_gw_username")
+              if k in body}
+    response = api_client.post(url, headers=headers, json=params)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    result = dict(body, ids=[row["id"] for row in preview["data"]], preview_token=preview["preview_token"])
+    if preview.get("collector_enabled"):
+        result["routes_token"] = preview["routes_token"]
+    return result
+
+
 def post_kw(api_client, headers, **body):
-    return api_client.post("/api/kw/execute", json=fast_body(**body), headers=headers)
+    request = preview_body(api_client, headers, "/api/kw/derive", fast_body(**body))
+    return api_client.post("/api/kw/execute", json=request, headers=headers)
 
 
 def post_scale(api_client, headers, **body):
-    return api_client.post("/api/pg/execute/scale", json=fast_body(**body), headers=headers)
+    request = preview_body(api_client, headers, "/api/pg/derive/scale", fast_body(**body))
+    return api_client.post("/api/pg/execute/scale", json=request, headers=headers)
+
+
+def post_pg(api_client, headers):
+    request = preview_body(api_client, headers, "/api/pg/derive/pg", {})
+    return api_client.post("/api/pg/execute/pg", json=request, headers=headers)
 
 
 def post_delete(api_client, headers, upload_id, **body):

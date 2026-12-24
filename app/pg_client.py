@@ -295,10 +295,8 @@ class PGClient:
                     try:
                         # 使用 psycopg2 的 fast execution 擴展
                         from psycopg2.extras import execute_values
-                        execute_values(cur, query, clean_data)
-                        
-                        # 在 DO NOTHING 模式下，只有真正新增的會回傳，這可以用來計算數量
-                        inserted = cur.rowcount 
+                        # rowcount 只有最後一頁，須合計各頁 RETURNING 的新增列。
+                        inserted = len(execute_values(cur, query, clean_data, fetch=True))
                         skipped += (len(clean_data) - inserted)
                         
                     except Exception as e:

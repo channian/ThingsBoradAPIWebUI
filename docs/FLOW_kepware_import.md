@@ -11,6 +11,8 @@
 
 ## 0. 總覽
 
+Step 3～5 要先推導。送出時帶推導回傳的完整列 ID 與 `preview_token`。Step 4 啟用 Collector 時另帶與最終目標表相符的 `routes_token`。新增的 pending 不會併入本批，已預覽資料或目的地變更時回 409，需重新核對。KIS 回應的預覽過期與下表中的 Gateway 建點衝突屬不同階段。
+
 ```
 CSV 檔案
   │ ① POST /api/csv/upload         → 記憶體解析 → data/csv_uploads/{upload_id}.json
@@ -90,7 +92,7 @@ upload_id
 ### 寫入行為（核對重點）
 
 - `INSERT ... ON CONFLICT (tag_name) DO NOTHING`（`pg_client.py:239`）——**純新增、永不更新**
-- `tag_name` 已存在 → 靜默跳過，**新 CSV 的內容不會覆蓋既有暫存資料**
+- `tag_name` 已存在 → 跳過並計入 skipped，**新 CSV 的內容不會覆蓋既有暫存資料**
 - 回傳含 `message`：`skipped > 0` 時明示「既有資料內容不會被更新，如需修正請先刪除該批暫存資料後重新匯入」（前端 Step 1 以警示底色顯示）
 - 整批 `execute_values` 一次送出；整批失敗（表結構/型別問題）→ 拋錯 rollback，`errors` 記一筆 `BULK_INSERT`
 - `skipped` = 空 `tag_name` 列 + 被衝突丟棄的列（含**同批內重複**）
@@ -172,7 +174,7 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 
 ### 3-2. 執行建點 `POST /api/kw/execute`（`main.py:1505`）· **背景任務**
 
-**同步階段**（可立即回饋錯誤）：撈 `tb_status=pending` 全部（`page_size=None`，**無 9999 截斷**）→ 依 `ids` 篩選 → 安全鎖批次上限（超過 **422**）→ `derive_kw_fields` → 依 `gateway_id`／`kw_gw_url` 決定 Gateway（自動／指定／手動，自動模式逐列依 channel 路由，無法判斷的列**不送出**）→ 解析各台憑證 → 建立 Task → 同步加入各台 Gateway 的佇列（佇列已滿 **429**）→ 啟動背景執行。無資料 → **400**。同一台忙碌時**排隊而不是 409**。
+**同步階段**（可立即回饋錯誤）：撈 `tb_status=pending` 全部（`page_size=None`，**無 9999 截斷**）→ 依 `ids` 篩選 → 安全鎖批次上限（超過 **422**）→ `derive_kw_fields` → 核對預覽 → 依 `gateway_id`／`kw_gw_url` 決定 Gateway（自動／指定／手動，自動模式逐列依 channel 路由，無法判斷的列**不送出**）→ 解析各台憑證 → 建立 Task → 同步加入各台 Gateway 的佇列（佇列已滿 **429**）→ 啟動背景執行。無資料 → **400**。同一台忙碌時**排隊而不是 409**。
 
 **背景階段**（每台 Gateway 各一條執行緒，輪到自己那台時才開始；排隊的任務用**送出當下的推導快照**，不重新推導）：
 0. **輪到時重新檢查** `tb_status`：已不是 `pending` 的列（被排在前面的任務處理過）略過、不呼叫 Kepware（計入 skip）
@@ -183,7 +185,7 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 | 結果 | 處理 |
 |------|------|
 | 成功 | 計入 success_ids |
-| **HTTP 409** | **視為成功**（冪等重跑），明細標「已存在」 |
+| **新增 Tag 衝突** | 直接 409、Gateway 明確包裝的新增 Tag 409 或回傳 already_exists，均停止該台本批後續建點。衝突點計失敗並保留 pending，後續未送出筆數見 `summary.conflicts[].remaining`。其他台繼續。請工程師核對路徑與感測器地址。 |
 | HTTP 429 | 依回應 `Retry-After` 退避重試，最多 3 次 |
 | 其他 | 計入 fail，`errors` 記 `{name, reason}` |
 

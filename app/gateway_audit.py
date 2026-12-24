@@ -22,6 +22,8 @@ def _diagnosis(error, operation):
     """只從既有錯誤中提取狀態碼、層級與固定分類。"""
     text = str(error.get("reason") or "")
     tag = error.get("name") or error.get("tag_name")
+    if error.get("kind") == "tag_conflict":
+        return f"Tag 衝突，已停止此台建點，待工程師核對，後續 {error['remaining']} 筆未送出"
     if tag == "*":
         cause = "Gateway 登入失敗"
     elif text.startswith("群組未確認 "):
@@ -66,7 +68,7 @@ def _entries(task_type, view, part, result, elapsed_ms):
             by_path.setdefault(path, []).append(_field(tag))
     for path, names in by_path.items():
         for start in range(0, len(names), 25):
-            yield "kw_tags", f"{prefix} 成功或已存在 {path}　" + "、".join(names[start:start + 25])
+            yield "kw_tags", f"{prefix} 成功 {path}　" + "、".join(names[start:start + 25])
     for group in result.get("_new_groups", ()):
         yield "kw_group", f"{prefix} 新增並確認群組 {_field(group)}"
     for item in result.get("details", ()):
@@ -77,8 +79,10 @@ def _entries(task_type, view, part, result, elapsed_ms):
         path = paths.get(tag)
         where = f" 路徑={path}" if path else ""
         yield "gateway_error", f"{prefix}{where} Tag={_field(tag)} {_diagnosis(error, operation)}"
+    remaining = result.get("cancelled_remaining", 0) + sum(
+        error["remaining"] for error in result.get("errors", ()) if error.get("kind") == "tag_conflict")
     yield action, (f"{prefix} 共 {result['total']} 筆，成功 {result['success']}，失敗 {result['fail']}，"
-                   f"略過 {result['skip']}，未執行 {result.get('cancelled_remaining', 0)}，耗時={elapsed_ms}ms")
+                   f"略過 {result['skip']}，未執行 {remaining}，耗時={elapsed_ms}ms")
 
 
 def record_blocked(db, task, blocked):

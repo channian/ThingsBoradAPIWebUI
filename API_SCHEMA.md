@@ -242,7 +242,7 @@ curl http://localhost:9000/api/tasks/abc12345 -H "Authorization: Bearer $TOKEN"
 | cancelled | 是否已收到取消要求（結束與否都可能為 `true`） |
 | type | `kw_execute`（Step 3）／`pg_execute_scale`（Step 5）／`kw_delete`（批次刪除）／`kw_datatype_check`（data_type 檢查）／`kw_datatype_fix`（data_type 校正） |
 | username | 送出者；查不到時為空字串 |
-| gateways | 每台 Gateway 的即時狀態；沒有 Gateway 資訊的舊式任務為空陣列。`state`：`queued`（排隊中）／`running`／`done`（正常返回，含取消後提早返回）／`cancelled`（排隊中就被取消、完全沒執行）／`failed`（worker 丟例外，該台全數記為失敗） |
+| gateways | 每台 Gateway 的即時狀態；沒有 Gateway 資訊的舊式任務為空陣列。`state`：`queued`（排隊中）／`running`／`done`（正常返回，含取消後提早返回）／`cancelled`（排隊中就被取消、完全沒執行）／`conflict`（建點衝突停送）／`failed`（worker 丟例外，該台全數記為失敗） |
 | gateways[].position | 只有 `state=queued` 才有值：`n`＝前面還有 `n` 個任務（含正在執行的那個，所以排隊中通常 ≥ 1；`0` 只會出現在剛輪到、尚未切成 `running` 的瞬間）；其餘 state 為 `null` |
 
 回應**刻意不含**佇列 key、憑證與網址（手動憑證的網址可能夾帶帳密）。找不到任務（例如伺服器重啟後記憶體中的任務已消失）回 404。
@@ -401,7 +401,7 @@ Step 3（建點）與 Step 5（Scale）呼叫成功後若 `data.not_applied` 為
 `position` 0＝執行中，其後為排隊中（先進先出）；`total` 是該任務在這台 Gateway 要處理的列數。
 手動憑證的佇列 `gateway_id` 為 `null`、`gateway_name` 為去除帳密後的網址。沒有任何作業時回 `[]`。
 
-**Python 輪詢範例**（三個背景任務端點通用，含排隊 / 429 / 422 處理）：
+**Python 輪詢範例**（三個背景任務端點通用）。呼叫時傳入已確認的執行 body。建點、Scale 需帶原推導的 ids 及 preview_token。預覽失效時請回到推導步驟，勿自動重送。
 
 ```python
 import time, requests
@@ -720,6 +720,21 @@ curl -X POST http://localhost:9000/api/pg/staging/import \
 
 ---
 
+### Step 3～5 執行前必須核對預覽
+
+**不相容變更**　直接呼叫 KIS 的整合程式也要先推導。舊版傳空物件執行所有 pending 的方式已停用。JWT 仍須放在 Authorization 標頭。下列憑證僅核對本次作業內容，不能取代登入。
+
+| 網頁步驟 | 先 POST 推導 | 確認後 POST 執行 |
+|---|---|---|
+| 3 建點 | `/api/kw/derive` | `/api/kw/execute` |
+| 4 PG Import | `/api/pg/derive/pg` | `/api/pg/execute/pg` |
+| 5 Scale | `/api/pg/derive/scale` | `/api/pg/execute/scale` |
+
+1. 推導可用 `ids` 指定範圍。核對回傳的 `data` 後，執行時帶同一使用者取得的 `preview_token` 與完整的 `data[].id` 陣列。要縮小範圍，先用目標 ID 重新推導。空陣列不會執行任何點。
+2. Step 3、5 前後須使用相同的 Gateway 選擇及 Scale 的 `enabled_only`。手動連線模式推導時帶 `kw_gw_url`、`kw_gw_username`，到執行才加上 `kw_gw_password`。預覽後新增的列不送出。伺服器比對已選列的推導內容、路由與目的地後才排隊。排隊後仍沿用送出時的快照。
+3. Step 4 啟用 Collector 時另帶 `routes_token`。若修改目標表，先把整批最終表名送到 `POST /api/collector/routes` 的 `targets`，核對結果並使用新回傳的 `routes_token`，保留最初的 `preview_token`。可調整訂閱群組與單位。伺服器會在寫入前重新核對來源欄位、地址、Endpoint 及對應的 Primary 版本。
+4. 缺少憑證、異動或重啟使舊預覽失效時回 HTTP 409。停止送出並重新推導，請操作人員核對新內容。此回應與 Kepware 執行中發生的 Tag 衝突分開處理。批次大小 `batch_size` 必須是正整數，否則回 422。Step 6 與同步下架沿用原有介面。
+
 ### 步驟 2：推導 Kepware 建點欄位
 
 #### POST /api/kw/derive
@@ -751,6 +766,7 @@ OPC、OPC-UA、IGS 的感測器地址取 CSV 的 I/O ADDRESS，只補一次 `ns=
 
 ```json
 {
+  "preview_token": "<本次推導憑證>",
   "data": [
     {
       "id": 1,
@@ -912,7 +928,8 @@ curl -X POST http://localhost:9000/api/pg/staging/kw-override \
 ```json
 {
   "gateway_id": null,
-  "ids": null,
+  "preview_token": "<本次推導憑證>",
+  "ids": [1],
   "delay": 1.1,
   "batch_size": 50,
   "batch_pause": 5.0
@@ -923,7 +940,8 @@ curl -X POST http://localhost:9000/api/pg/staging/kw-override \
 |------|------|------|------|
 | gateway_id | int? | null | **省略＝自動**：每一列依 channel 判斷所屬 Gateway（可跨多台，仍是單一 `task_id`），無法判斷的列不送出。**指定＝只處理屬於這台的列**（其他台與無法判斷的列排除，數量回報在 `excluded`）。系統只有 1 台 Gateway 時兩者行為相同 |
 | kw_gw_url / kw_gw_username / kw_gw_password | string? | null | 沒有 `gateway_id` 但提供 `kw_gw_url` ＝ 手動憑證（不會存進 DB）：**不路由**，整批送往該網址；仍會依正規化後的網址排隊 |
-| ids | list? | null | 指定暫存表 id；null = 全部 `tb_status=pending`。批次點數上限檢查的 N 是**套用 `ids` 之後**的列數 |
+| ids | list | 必填 | 推導的全部列 ID，套用後檢查批次上限 |
+| preview_token | string | 必填 | 原推導憑證 |
 | delay | float | **1.1** | 每筆間隔秒數。Kepware API Gateway 限速為滑動視窗 60 次/分鐘（per 帳號+路徑），1.1 秒 ≈ 每分鐘 48 筆留有餘裕；若 Gateway 端調高限速可調低加速 |
 | batch_size | int | 50 | 批次大小（達到後暫停 `batch_pause`） |
 | batch_pause | float | 5.0 | 批次暫停秒數；收到 429 時優先讀取 Kepware 回應的 `Retry-After` 決定實際等待秒數，讀不到才用此值，最多重試 3 次 |
@@ -957,11 +975,12 @@ curl -X POST http://localhost:9000/api/pg/staging/kw-override \
 3. 相同 Channel、Device 與完整群組路徑只檢查一次。逐層讀取實際群組，僅建立缺少的層級，建立成功或遇群組衝突時都須回查確認。例如 `6F.HVAC` 已有 `6F` 時，僅建立 `parent_group=6F` 下的 `HVAC`。不自動建立 Channel 或 Device。
    - 群組無法確認時，該路徑各列計入 `fail`，`summary.errors` 記錄原因，不送出 Tag，保留 `tb_status=pending`。其餘路徑繼續。
    - 已確認的群組補入該台已同步的 Device 快取，保留上次完整同步時間。手動憑證模式不更新快取。
-   - 逐筆建立 Tag 時沿用既有的 Tag 409 判定與 429 退避重試。
+   - 逐筆建點沿用 429 退避重試。新增 Tag 收到直接 409、已知 Gateway 包裝的 409 或明確的 already_exists 時，該點計入失敗，該台在本次任務停止送點，其他台繼續。衝突點及後續未送出的點維持 pending，先前成功的點照常寫回 done。無逐筆 GET。群組衝突仍回查確認。
+   - 此時該台狀態為 `conflict`。總摘要另含 `conflicts`，每筆有 `gateway`、`name`、`path`、`reason`、`kind: "tag_conflict"` 和 `remaining`（衝突之後未送出筆數，不含衝突點）。請工程師判斷後重新推導。
 4. **取消**：每筆之間檢查取消要求，停下時已成功的列照常寫回 `tb_status = done`。
 5. **`not_applied` 警告（只記錄）**：建 tag 成功（HTTP 200）但回應的 `data.not_applied` 非空時，該列**仍算成功**、`tb_status = done`，
    並在 `summary.details` 多一筆 `kind: "not_applied"`、`step: "create"` 的警告（欄位見上方「Step 3 / Step 5 的 `details`：未套用屬性警告」）。
-   409（已存在）沒有回應內容，不檢查。
+   衝突點不計入未套用警告。
 
 **輪詢 `GET /api/tasks/abc12345` 取得的 `summary`（`done:true` 之後）**
 
@@ -986,17 +1005,10 @@ curl -X POST http://localhost:9000/api/pg/staging/kw-override \
 
 **curl 範例**
 
+使用下方「完整流程 curl 腳本範例」定義的函式與登入設定。核對預覽後再送出，並輪詢至結束。
+
 ```bash
-TASK_ID=$(curl -s -X POST http://localhost:9000/api/kw/execute \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{}' | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")   # 省略 gateway_id＝自動
-
-# 務必輪詢，不要只看上面這個 200
-curl http://localhost:9000/api/tasks/$TASK_ID -H "Authorization: Bearer $TOKEN"
-
-# 想中途停下來（排隊中或執行中皆可）
-curl -X POST http://localhost:9000/api/tasks/$TASK_ID/cancel -H "Authorization: Bearer $TOKEN"
+preview_and_execute kw/derive kw/execute '{}'
 ```
 
 ---
@@ -1021,6 +1033,8 @@ curl -X POST http://localhost:9000/api/tasks/$TASK_ID/cancel -H "Authorization: 
 
 ```json
 {
+  "preview_token": "<本次推導憑證>",
+  "routes_token": "<本批目標表對應憑證>",
   "data": [
     {
       "id": 1,
@@ -1081,20 +1095,26 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 
 ```json
 {
-  "ids": null
+  "preview_token": "<本次推導憑證>",
+  "routes_token": "<本批目標表對應憑證>",
+  "ids": [1]
 }
 ```
 
 | 欄位 | 型別 | 說明 |
 |------|------|------|
-| ids | list? | 指定暫存 id，null 代表全部 pg_status=pending，空陣列不執行 |
+| ids | list | 推導的全部列 ID，必填 |
+| preview_token | string | 原推導憑證，必填 |
+| routes_token | string | 啟用 Collector 時必填 |
 | collector | object? | 以暫存 id 為鍵，逐列確認 Job 的群組、單位、目標表 |
 
 網頁將預覽的整批資料一次送出，例如
 
 ```json
 {
+  "routes_token": "<本批目標表對應憑證>",
   "ids": [1],
+  "preview_token": "<本次推導憑證>",
   "collector": {
     "1": {"scan_group": "high_freq", "unit": "KWH", "target_table": "Zone6_K61_PMS"}
   }
@@ -1157,6 +1177,7 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 
 ```json
 {
+  "preview_token": "<本次推導憑證>",
   "data": [
     {
       "id": 1,
@@ -1248,7 +1269,8 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 ```json
 {
   "gateway_id": null,
-  "ids": null,
+  "preview_token": "<本次推導憑證>",
+  "ids": [1],
   "delay": 1.1,
   "batch_size": 50,
   "batch_pause": 5.0
@@ -1259,7 +1281,8 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 |------|------|------|------|
 | gateway_id | int? | null | 同 `/api/kw/execute`：**省略＝自動**依 channel 分到各台 Gateway；**指定＝只處理屬於這台的列**。手動 `kw_gw_url` 填錯會打到錯誤的 Kepware 實例而完全看不出來，建議用自動或 `gateway_id` |
 | kw_gw_url / kw_gw_username / kw_gw_password | string? | null | 沒有 `gateway_id` 但提供 `kw_gw_url` ＝ 手動憑證，不路由 |
-| ids | list? | null | 指定暫存表 id；null = 全部 `scale_status=pending`。批次點數上限檢查的 N 是套用 `ids` 之後的列數 |
+| ids | list | 必填 | 推導的全部列 ID，套用後檢查批次上限 |
+| preview_token | string | 必填 | 原推導憑證 |
 | delay | float | **1.1** | 同 `/api/kw/execute`，理由同上（60 次/分鐘限速） |
 | batch_size | int | 50 | 批次大小 |
 | batch_pause | float | 5.0 | 批次暫停秒數；429 時優先讀取 `Retry-After` |
@@ -1324,13 +1347,10 @@ Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪�
 
 **curl 範例**
 
-```bash
-TASK_ID=$(curl -s -X POST http://localhost:9000/api/pg/execute/scale \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{}' | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")
+使用下方「完整流程 curl 腳本範例」定義的函式與登入設定。核對預覽後再送出，並輪詢至結束。
 
-curl http://localhost:9000/api/tasks/$TASK_ID -H "Authorization: Bearer $TOKEN"
+```bash
+preview_and_execute pg/derive/scale pg/execute/scale '{"enabled_only":true}'
 ```
 
 ---
@@ -1370,68 +1390,55 @@ Job 名稱和完整網址各自唯一。每個 Endpoint 僅可有一支啟用的
 
 ### 完整流程 curl 腳本範例
 
-```bash
-#!/bin/bash
-BASE="http://localhost:9000"
-GATEWAY_ID=1   # 對應設定頁 > Kepware Gateway 管理裡的 Gateway id
+使用 Bash、curl、jq，先由登入 API 取得 TOKEN 並設定 BASE。範例只處理已匯入暫存表且經核准的 ID，請自行設定 IDS 為 JSON 整數陣列。若來源有衝突或未對應的表，先回網頁處理。每一步都會顯示預覽並等候確認。第 6 步請另行核對並選取要 Reload 的 Job。
 
-# 輪詢背景任務的共用函式
+```bash
+set -euo pipefail
+: "${BASE:?請設定 KIS 根網址}" "${TOKEN:?請先登入}" "${IDS:?請指定暫存列 ID 陣列}"
+
+kis_post() {
+  curl -fsS "$BASE/api/$1" -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" --data-binary @-
+}
+
 wait_task() {
-  local task_id="$1"
+  local result
   while true; do
-    local resp=$(curl -s "$BASE/api/tasks/$task_id" -H "Authorization: Bearer $TOKEN")
-    local done=$(echo "$resp" | python3 -c "import sys,json; print(json.load(sys.stdin)['done'])")
-    if [ "$done" = "True" ]; then
-      echo "$resp" | python3 -m json.tool
+    result=$(curl -fsS "$BASE/api/tasks/$1" -H "Authorization: Bearer $TOKEN")
+    if jq -e '.done' <<<"$result" >/dev/null; then
+      jq '.summary' <<<"$result"
+      jq -e '.summary | .fail == 0 and (.cancelled | not)' <<<"$result" >/dev/null
       return
     fi
     sleep 1
   done
 }
 
-# 1. 登入取得 Token
-TOKEN=$(curl -s -X POST $BASE/api/user/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"changeme"}' \
-  | python3 -c "import sys,json; print(json.load(sys.stdin)['token'])")
+preview_and_execute() {
+  local preview result reply
+  preview=$(jq -nc --argjson ids "$IDS" --argjson opts "$3" '$opts + {ids:$ids}' | kis_post "$1")
+  jq '{data, collector_routes}' <<<"$preview"
+  if jq -e '.data | length == 0' <<<"$preview" >/dev/null; then
+    echo "沒有待處理列，請核對狀態。"
+    return 1
+  fi
+  read -r -p "已核對點位與目的地？輸入 YES 送出 $2 " reply
+  [[ "$reply" == YES ]] || return 1
+  result=$(jq -c --argjson opts "$3" '
+    $opts + {ids:[.data[].id], preview_token}
+    + (if .collector_enabled then {routes_token} else {} end)
+  ' <<<"$preview" | kis_post "$2")
+  if [[ "$2" == pg/execute/pg ]]; then
+    jq . <<<"$result"
+    jq -e '(.errors | length) == 0 and (.collector_errors | length) == 0' <<<"$result" >/dev/null
+  else
+    wait_task "$(jq -er .task_id <<<"$result")"
+  fi
+}
 
-echo "Token: $TOKEN"
-
-# 2. 上傳 CSV
-UPLOAD_ID=$(curl -s -X POST $BASE/api/csv/upload \
-  -H "Authorization: Bearer $TOKEN" \
-  -F "file=@kepware_tags.csv" \
-  | python3 -c "import sys,json; print(json.load(sys.stdin)['upload_id'])")
-
-echo "Upload ID: $UPLOAD_ID"
-
-# 3. 匯入暫存表
-curl -s -X POST $BASE/api/pg/staging/import \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "{\"upload_id\":\"$UPLOAD_ID\"}" | python3 -m json.tool
-
-# 4. 執行 Kepware 建點（背景任務，需輪詢）
-TASK_ID=$(curl -s -X POST $BASE/api/kw/execute \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "{\"gateway_id\":$GATEWAY_ID}" \
-  | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")
-wait_task "$TASK_ID"
-
-# 5. 執行 PG 寫入（同步）
-curl -s -X POST $BASE/api/pg/execute/pg \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{}' | python3 -m json.tool
-
-# 6. 執行 Scale 設定（背景任務，需輪詢）
-TASK_ID=$(curl -s -X POST $BASE/api/pg/execute/scale \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d "{\"gateway_id\":$GATEWAY_ID}" \
-  | python3 -c "import sys,json; print(json.load(sys.stdin)['task_id'])")
-wait_task "$TASK_ID"
+preview_and_execute kw/derive kw/execute '{}'
+preview_and_execute pg/derive/pg pg/execute/pg '{}'
+preview_and_execute pg/derive/scale pg/execute/scale '{"enabled_only":true}'
 ```
 
 ---
@@ -2294,7 +2301,7 @@ v3 UI 已不使用此套設定，屬遺留端點）。**本節全部端點皆需
 | 401 | 未登入或 Token 無效/過期 |
 | 403 | 角色權限不足 |
 | 404 | 資源不存在 |
-| 409 | 資源衝突（帳號重複、選項已存在、Gateway 名稱重複）；取消一個已結束的任務（`POST /api/tasks/{id}/cancel`）。**三個執行端點不再回 409**（同一台 Gateway 忙碌改為排隊） |
+| 409 | 資源衝突（帳號重複、選項已存在、Gateway 名稱重複）；取消一個已結束的任務（`POST /api/tasks/{id}/cancel`）。Step 3～5 預覽失效或同步下架預演不符也會回 409。同台忙碌仍排隊。 |
 | 422 | 批次點數超過安全鎖上限（執行端點）；或請求欄位格式不符 |
 | 429 | Gateway 作業佇列已滿（執行端點）；或登入失敗次數過多被暫時鎖定 |
 | 500 | 伺服器內部錯誤（PG/TB/Kepware 連線問題等） |

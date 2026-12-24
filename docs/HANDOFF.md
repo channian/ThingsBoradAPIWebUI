@@ -1,5 +1,6 @@
 # 交接文件（Handoff）— Kepware 點位管理系統（KIS）
 
+> 本輪 `fix/kis-preview-consistency` 從現場測過的 `11f8dff` 分出。未合入 `53ddbd3` 的 PG 排版，該版面留到 Dashboard 調整。
 > 建點現場測試分支為 `fix/kis-step3-field-test`，以 `bcd59bd` 為基礎，未納入 IIS 分支的部署變更。
 > 第二台 Gateway 回報後的修正分支為 `fix/kepware-collector-import`，從 `claude/kepware-web-interface-l3WXm` 的 `7a429b0` 分出。
 > 給接手的模型／工程師：**先讀完「一、先做這些」與「七、必須遵守的工作方式」再動手。**
@@ -9,7 +10,7 @@
 
 ## 一、先做這些（15 分鐘內）
 
-1. **確認 Git 狀態**。本次使用者指定另開分支更新，本輪建點修正集中於 `fix/kis-step3-field-test`。預設分支為 `claude/kepware-web-interface-l3WXm`。使用者沒要求就不要開 PR。
+1. **確認 Git 狀態**。本輪 Step 3～5 修正在 `fix/kis-preview-consistency`。預設分支為 `claude/kepware-web-interface-l3WXm`。使用者沒要求就不要開 PR。
 2. **重建測試環境**（容器重建後 `.venv`、資料庫、測試角色都不會保留，已實際驗證下列步驟可得到綠燈基線）：
    ```bash
    cd /home/user/ThingsBoradAPIWebUI
@@ -17,7 +18,7 @@
    pg_ctlcluster 16 main start                     # 容器重啟後 PostgreSQL 一定是停的
    su postgres -c "psql -c \"CREATE ROLE kis_test LOGIN CREATEDB PASSWORD 'kis_test_pw'\""
    su postgres -c "psql -c \"CREATE DATABASE kis_test OWNER kis_test\""
-   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 770 passed
+   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 794 passed
    ```
 3. **⚠️ 看到「N skipped」就代表資料庫沒起來、DB 測試沒有真的跑**（我在這次工作中因此被騙過好幾次）。`pg_isready` 不通就先起資料庫，再重跑，**不要拿 skipped 當驗證**。
 4. 讀：`CLAUDE.md`（架構、導出規則、所有機制的「為什麼」）→ 本文件 → `docs/PLAN_optimization_roadmap.md` 的 **§八、§九 與最後的「狀態總覽」**。
@@ -33,7 +34,7 @@
 六步驟匯入流程：CSV 上傳 → 暫存 → Kepware 建點 → PG 正式表（+Collector DB）→ Kepware Scale → Collector Reload，另有批次刪除、查詢、IO Mapping。
 （專案曾是 ThingsBoard+Kepware 混合，已改純 Kepware，部分識別字仍帶 `tb_` 前綴，見 CLAUDE.md 的 glossary，**不是 bug**。）
 
-現場測試分支共有 31 個測試檔，770 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
+本輪分支共有 32 個測試檔，794 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
 
 ---
 
@@ -77,18 +78,28 @@
 
 ### A. 第二台 Gateway 建點成功後的現場回報
 
+#### Step 3～5 預覽核對與 Tag 衝突（待現場驗收）
+
+- **部署時一起更新前後端並重新整理網頁**。無資料表異動。服務重啟會讓既有預覽失效，先確認無執行中及排隊任務。KIS 直接呼叫端須依 `API_SCHEMA.md` 先推導再執行。未更動外部 Gateway 的 API、同步下架或 Reload。
+- 預覽後再匯入的點留到下一批。已選列若消失、推導內容或實際目的地改變，執行前回 409。手動改目標表只刷新 Job 核對，保留原始 PG 預覽。Step 3、5 批次大小必須是正整數。
+- **只停當次任務中衝突的 Gateway**。已經成功的 Tag 仍寫 done，衝突點計失敗，和該台後續未送出的點均保留 pending。其他 Gateway 照常工作，不暫停下一個獨立任務。既有群組及本次預先建立的群組均保留。從任務結果、歷史或管理員的作業失敗日誌核對路徑。先由工程師確認現場點位、地址與型態，再決定如何處理暫存列，避免對同一衝突點盲目重送。Step 4、5 有獨立的待處理狀態，衝突未釐清前請勿直接繼續該點。
+- 建議只用核准的測試點。先推導一筆再新增一筆，執行後確認第二筆仍 pending。另以同名 Channel 變更測試用 Site 對應或覆寫，確認舊預覽被拒。驗證衝突時，A 台用已存在的測試 Tag 加一筆新點，B 台用一筆新點。確認 A 台兩筆都 pending、B 台成功，且日誌指出正確的台與完整路徑。
+- 暫存表仍以 tag_name 去重。跨 100 列分頁的新增數改為合計每頁 RETURNING 的筆數。後續 IO Map、參照表維護與大量匯出列為另外一批。
+
 #### K88 第四層群組未自動建立
 
-**已在 `fix/kis-step3-field-test` 修正，待 KEPServerEX 6.17 現場複驗。** 目標為 `K88HVAC-HVAC-6F-HVAC`。現場已手動建立第三層 `6F`，第四層 `HVAC` 未自動建立。舊版會重建第三層，若收到 400 或衝突後無法回查，就不會送出第四層請求，仍會嘗試建 Tag。這是離線重現的情況，現場原因尚未確認。
+**現場已確認既有 Channel、Device 下可自動補齊四層路徑。** 原問題如下。 目標為 `K88HVAC-HVAC-6F-HVAC`。現場已手動建立第三層 `6F`，第四層 `HVAC` 未自動建立。舊版會重建第三層，若收到 400 或衝突後無法回查，就不會送出第四層請求，仍會嘗試建 Tag。這是離線重現的情況，現場原因尚未確認。
 
 - Step 3 逐層讀取實際群組，只建立缺少的層級。寫入後回查，未確認時不送該路徑的 Tag，保留 `pending`。其他路徑照常執行。
-- 現場驗收請使用隔離測試批次，確認只剩一筆待建點、選對 Gateway 並儲存 Groups 為 `6F.HVAC`。若只有第三層存在，應只看到一筆新增群組，名稱為 `HVAC`、`parent_group=6F`。核對樹狀結構與任務結果。若失敗，核對層級、HTTP 狀態及同時段 Gateway 的 `CREATE TagGroup` 稽核紀錄。
+- 日後複驗請使用隔離測試批次，確認只剩一筆待建點、選對 Gateway 並儲存 Groups 為 `6F.HVAC`。若只有第三層存在，應只看到一筆新增群組，名稱為 `HVAC`、`parent_group=6F`。核對樹狀結構與任務結果。若失敗，核對層級、HTTP 狀態及同時段 Gateway 的 `CREATE TagGroup` 稽核紀錄。
 - 使用者回報前置資料備妥時建點大致正常，已新增 Device Mapping 測試，並試過每筆間隔 0.3 秒。本輪不調整限速，也未驗證原廠上限。
 
 #### 建點任務日誌
 
+使用者已確認日誌與分類正常。
+
 - 管理員從「歷史 → 任務日誌」帶入 Task ID，或到「設定 → 操作日誌」搜尋 Gateway、群組、Tag 或 HTTP 狀態。先查全部，再用「只看作業失敗」縮小範圍。Reload 另有「只看 Reload」。
-- K88 驗收若發現第四層未建立，請核對 `kw_group`（新增且已確認）、`gateway_error`（失敗層級）與 `kw_tags`（成功或已存在）。已存在的群組不會記新增。新日誌只涵蓋更新後的作業，依 `LOG_CLEANUP_DAYS`（預設 7 天）清理，沿用現有 `activity_log`，無新增資料表。
+- K88 驗收若發現第四層未建立，請核對 `kw_group`（新增且已確認）、`gateway_error`（失敗層級）與 `kw_tags`（建點成功）。已存在的群組不會記新增。新日誌只涵蓋更新後的作業，依 `LOG_CLEANUP_DAYS`（預設 7 天）清理，沿用現有 `activity_log`，無新增資料表。
 - 取消尚未開始的任務可查 `cancel_task`。現場請勿傳送 Token、原始回應或密碼。
 
 #### 其他現場回報與驗證進度
@@ -104,6 +115,7 @@
 **結構同步與下架修正（對照 KepwareAPIWeb 8bb55b3）**
 
 - 升級後先逐台同步，展開「查看 Channel 清單」。舊版錯存的 data、message、success 會在該台同步成功時替換。若顯示同步失敗，請先排除原因，舊快取可能已失效。
+- 現場已確認快取可同時辨識兩台的同名 Channel。依 Site／Zone 實際選台及跨台下架仍待現場各別核對。
 - 現場確認為 Channel → Device → Group → Group。KIS 內部及 Collector 使用句點，獨立 Gateway 群組欄位用斜線。未變更資料庫結構，未啟用自動備援。
 - 刪除讀取主庫正式列的 site、zone。多台同名時只允許對應到含該 Channel 的台，site 優先。正式下架前先讀回 Tag，任何一台核對失敗，本批不會解除新訂閱。一般 404／500 不可當作已刪除。
 - 先在兩台核對 K61P1WWWT 的歸屬，再預演 K61 清單。其餘 Gateway 版本、群組讀取權限與跨 Job 案例仍需按部署環境驗收。
@@ -167,7 +179,6 @@ Channel 取 SCADA Node Name `K61P1PMS`，Device 取 System `PMS`，群組為 `3F
 | G4：主備切換 | 目前用共用 Collector DB 與不同 Job。備援接手、心跳及防重複採集需 Collector 配合，仍待設計。 |
 
 ### C. 已知小問題（都不急，無人要求就別動）
-- `batch_size <= 0` 會讓 Step 3/5 worker 除以零。批次刪除已在 API 限制最小值為 1，`_datatype_worker` 有防護。
 - `GET /api/history` 讀檔沒加鎖，任務剛結束瞬間理論上可能讀到寫到一半的 JSON。
 - 頂欄「KEPWARE GW · OFFLINE」恆為離線（Gateway 物件沒有 `status` 欄位，原本就如此）。
 - Step 5 沒有「同步結構」按鈕（只有 Step 3 有）；分台進度的 `failed` 狀態沒有在瀏覽器驗證過。
@@ -219,7 +230,7 @@ P1-4 前端 `_apiFetch` 統一（目前用 monkey-patch `window.fetch`）、P2-2
 ## 八、驗證能力與限制
 
 **可以做的**
-- `pytest`（770 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
+- `pytest`（794 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
 - **真實瀏覽器驗證**：沙盒預裝 Chromium（`/opt/pw-browsers/chromium`，**不要執行 `playwright install`**）。做法：另建一個 venv 安裝 playwright（不要動專案的 `.venv`）、在同一個行程內用 uvicorn 啟動 `app.main:app`、把 `KepwareGatewayClient` 換成 `make_fake_kepware_client({URL: state})`、測試庫**只能用 `kis_pytest_ui`**（用完刪除）。
 
 **已經不在了（容器重建時遺失，因為當時放在暫存區、沒進 repo）**

@@ -2,7 +2,7 @@
 import pytest
 
 from app import main
-from tests.exec_helpers import seed_kw_row, status_of
+from tests.exec_helpers import post_pg, seed_kw_row, status_of
 
 
 def test_unmapped_zone_needs_confirmation_before_either_write(api_client, admin_headers):
@@ -21,7 +21,11 @@ def test_unmapped_zone_needs_confirmation_before_either_write(api_client, admin_
     assert (row["scan_group"], row["unit"]) == ("high_freq", "KWH")
 
     def execute(payload):
-        return api_client.post("/api/pg/execute/pg", json=payload, headers=admin_headers)
+        request = {"ids": [row["id"]], "preview_token": preview["preview_token"], **payload}
+        targets = [r["target_table"] for r in payload.get("collector", {}).values()]
+        request["routes_token"] = api_client.post("/api/collector/routes", headers=admin_headers,
+                                                  json={"targets": targets}).json()["routes_token"]
+        return api_client.post("/api/pg/execute/pg", json=request, headers=admin_headers)
 
     assert execute({}).status_code == 422
     fields = {"unit": "kWh", "scan_group": "low_freq", "target_table": "  "}
@@ -56,7 +60,7 @@ def test_no_zone_and_no_collector(api_client, admin_headers, monkeypatch):
     row, = api_client.post("/api/pg/derive/pg", json={}, headers=admin_headers).json()["data"]
     assert (row["target_source"], row["target_table"], row["unit"]) == ("missing", "", "")
     monkeypatch.delenv("COLLECTOR_DB_DATABASE")
-    result = api_client.post("/api/pg/execute/pg", json={}, headers=admin_headers).json()
+    result = post_pg(api_client, admin_headers).json()
     assert result["inserted"] == 1 and "collector_inserted" not in result
 
 
@@ -75,7 +79,7 @@ def test_csv_then_existing_job_before_defaults(api_client, admin_headers, csv_gr
     row, = api_client.post("/api/pg/derive/pg", json={}, headers=admin_headers).json()["data"]
     assert (row["target_source"], row["target_table"]) == ("mapping", "Mapped_table")
     assert (row["scan_group"], row["unit"]) == expected
-    assert api_client.post("/api/pg/execute/pg", json={}, headers=admin_headers).json()["collector_inserted"] == 1
+    assert post_pg(api_client, admin_headers).json()["collector_inserted"] == 1
     with pg._get_collector_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT scan_group, unit FROM tags")
         assert cur.fetchone() == expected

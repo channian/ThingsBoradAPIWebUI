@@ -1,6 +1,6 @@
 """同一點位的感測器地址、正式表地址與 Job 讀取路徑。"""
 from app import main
-from tests.exec_helpers import make_two_gateways, post_kw, seed_kw_row, URL_A, URL_B
+from tests.exec_helpers import post_pg, make_two_gateways, post_kw, seed_kw_row, URL_A, URL_B
 from tests.fake_kepware import make_fake_kepware_client, poll_task
 
 
@@ -25,7 +25,7 @@ def test_job_reads_the_tag_created_on_each_gateway(api_client, admin_headers, ma
                 "T3": "ns=2;s=CHB.DEV1.T3"}
     preview = api_client.post("/api/pg/derive/pg", json={}, headers=admin_headers)
     assert {r["tagname"]: r["tag_address"] for r in preview.json()["data"]} == expected
-    response = api_client.post("/api/pg/execute/pg", json={}, headers=admin_headers)
+    response = post_pg(api_client, admin_headers)
     assert response.json()["collector_inserted"] == 3
     with main.pg_client._get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT tagname, address FROM tags")
@@ -40,7 +40,7 @@ def test_missing_device_keeps_existing_collector_address(api_client, admin_heade
     pg.upsert_tb_profile("ONLY_CHANNEL", "test_table")
     seed_kw_row("T4", device_profile="ONLY_CHANNEL")
     pg.import_collector_tags([{"tagname": "T4", "tag_address": "existing"}])
-    response = api_client.post("/api/pg/execute/pg", json={}, headers=admin_headers)
+    response = post_pg(api_client, admin_headers)
     assert response.json()["collector_errors"][0]["tagname"] == "T4"
     with pg._get_collector_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT tag_address FROM tags WHERE tagname = 'T4'")

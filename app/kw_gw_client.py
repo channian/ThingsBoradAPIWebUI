@@ -89,6 +89,12 @@ def _wrapped_conflict(exc, action):
             and isinstance(detail, str) and detail.startswith(f"{action}: HTTP 409 - "))
 
 
+def is_tag_conflict(exc):
+    """只認直接 409 或該版 Gateway 明確包裝的新增 Tag 衝突。"""
+    return ((exc.response is not None and exc.response.status_code == 409)
+            or _wrapped_conflict(exc, "新增 Tag 失敗"))
+
+
 def tag_matches(payload, tag):
     if not isinstance(payload, dict):
         return False
@@ -391,15 +397,8 @@ class KepwareGatewayClient:
             headers=self._headers, json=payload,
             timeout=15, verify=self.verify, proxies=self.proxies,
         )
-        try:
-            return _write_result(resp)
-        except requests.HTTPError as exc:
-            if not _wrapped_conflict(exc, "新增 Tag 失敗"):
-                raise
-            # 此版 Gateway 將上游 409 包成 500，先讀回同路徑確認，不能吞掉其他 500。
-            if not tag_matches(self.get_tag(channel_name, device_name, tag_name, tag_group), tag_name):
-                raise
-            return {"success": True, "already_exists": True}
+        # 不把同名當作成功，也不逐筆讀回。由建點 worker 統一處理衝突。
+        return _write_result(resp)
 
     def delete_tag(self, channel_name: str, device_name: str,
                    tag_name: str, tag_group: str = None) -> dict:

@@ -104,3 +104,13 @@ def test_import_staging_duplicate_rows_are_skipped_with_warning_message(pg_clien
 
     r3 = client.import_staging([{"tag_name": "NEW_TAG_01", "io_address": "A.B"}])
     assert r3.get("message", "").startswith("新增 1"), r3.get("message", "(無)")
+
+
+@pytest.mark.needs_db
+def test_duplicate_counts_include_every_insert_page(pg_client_migrated):
+    """跨過 execute_values 預設 100 列分頁，統計仍應包含前面頁次。"""
+    rows = [{"Tag Name": f"TEST_{i}"} for i in range(205)]
+    result = pg_client_migrated.import_staging(rows + [rows[0], {"Tag Name": ""}])
+    assert (result["inserted"], result["skipped"]) == (205, 2)
+    result = pg_client_migrated.import_staging(rows)
+    assert (result["inserted"], result["skipped"]) == (0, 205)

@@ -124,7 +124,7 @@ def test_missing_tag_requires_explicit_evidence(status, detail, missing):
     assert is_missing_tag(err, TAG) is missing
 
 
-def test_wrapped_conflict_requires_readback(gateway, monkeypatch):
+def test_only_group_conflict_requires_readback(gateway, monkeypatch):
     gw, data = gateway
     def post(url, **kwargs):
         if url.endswith("/tag_groups"):
@@ -135,10 +135,7 @@ def test_wrapped_conflict_requires_readback(gateway, monkeypatch):
     gw.ensure_tag_groups(CH, DEV, "B1F.WWWT")
     with pytest.raises(requests.HTTPError):
         gw.ensure_tag_groups(CH, DEV, "B1F.UNLISTED")
-    key = (f"{DEVICES}/{DEV}/tags/{TAG}", None)
-    data[key] = reply({"success": True, "data": {"common.ALLTYPES_NAME": TAG}})
-    assert gw.create_tag(CH, DEV, TAG, tag_group="B1F.WWWT")["already_exists"]
-    data[key] = reply({"success": True, "data": {"name": "wrong"}})
+    monkeypatch.setattr(gw, "get_tag", lambda *args: pytest.fail("建點衝突不需另送 GET"))
     with pytest.raises(requests.HTTPError):
         gw.create_tag(CH, DEV, TAG, tag_group="B1F.WWWT")
 

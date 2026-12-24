@@ -36,14 +36,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from app.task_manager import TaskManager, _smart_get
-from app import gateway_audit, tag_delete
+from app import gateway_audit, import_preview, tag_delete
 from app.tag_delete import DeleteError
 from app.config_manager import ConfigManager
 from app.pg_client import PGClient
 from app.collector_jobs import JobSettings, ReloadRequest, RouteRequest, resolve_targets, send_reload
 from psycopg2.errors import UniqueViolation
 from app.kw_gw_client import (
-    KepwareGatewayClient, StructureError, is_missing_tag, tag_matches, not_applied_keys, not_applied_message,
+    KepwareGatewayClient, StructureError, is_missing_tag, is_tag_conflict, tag_matches, not_applied_keys, not_applied_message,
 )
 from app.gateway_router import (
     resolve_gateway, find_unmapped, localize_reason, group_by_gateway, is_routable,
@@ -331,6 +331,9 @@ def _append_history(task):
         "skip": summary.get("skip", 0),
         "cancelled": bool(summary.get("cancelled", False)),
     }
+    if summary.get("conflicts"):
+        entry["conflicts"] = [{"gateway": c["gateway"], "path": c["path"], "remaining": c["remaining"]}
+                              for c in summary["conflicts"]]
     with _history_lock:
         records = _load_history()
         records.insert(0, entry)  # 最新在最前
@@ -564,23 +567,30 @@ class RefDeleteRequest(BaseModel):
 
 
 class DeriveRequest(BaseModel):
-    ids: Optional[list] = None
+    kw_gw_url: Optional[str] = None
+    kw_gw_username: Optional[str] = None
+    ids: Optional[list[int]] = None
     tb_status: Optional[str] = "pending"
     pg_status: Optional[str] = "pending"
     gateway_id: Optional[int] = None
 
 
-class ExecuteKwRequest(BaseModel):
+class PreviewExecution(BaseModel):
+    # 缺少預覽時統一回 409，讓舊版網頁與整合端可提示使用者重新推導。
+    ids: Optional[list[int]] = Field(default=None, description="必填，推導結果的完整 id 清單")
+    preview_token: Optional[str] = Field(default=None, description="必填，原推導的 preview_token")
+
+
+class ExecuteKwRequest(PreviewExecution):
     gateway_id: Optional[int] = None
     kw_gw_url: Optional[str] = None
     kw_gw_username: Optional[str] = None
     kw_gw_password: Optional[str] = None
-    ids: Optional[list] = None
     # 預設 1.1 秒/筆：Kepware API Gateway 限速為滑動視窗 60 次/分鐘（per 帳號+路徑），
     # 建點/Scale/刪除都打 /api/config/tags 共用同一額度；1.1 秒 ≈ 每分鐘 48 筆，留有安全餘裕。
     # 若 Gateway 端調高限速，可透過 UI 限速設定或請求參數調低此值加速。
     delay: float = 1.1
-    batch_size: int = 50
+    batch_size: int = Field(default=50, ge=1, strict=True)
     batch_pause: float = 5.0
 
 
@@ -590,29 +600,31 @@ class CollectorFields(BaseModel):
     target_table: str = Field(max_length=255)
 
 
-class ExecutePgRequest(BaseModel):
-    ids: Optional[list[int]] = None
+class ExecutePgRequest(PreviewExecution):
+    routes_token: Optional[str] = Field(default=None, description="啟用 Collector 時必填，依最終表名取得")
     collector: Optional[dict[int, CollectorFields]] = None
 
 
 class DeriveScaleRequest(BaseModel):
+    kw_gw_url: Optional[str] = None
+    kw_gw_username: Optional[str] = None
+    gateway_id: Optional[int] = None
     enabled_only: bool = False
     scale_status: Optional[str] = "pending"
-    ids: Optional[list] = None
+    ids: Optional[list[int]] = None
 
 
-class ExecuteScaleRequest(BaseModel):
+class ExecuteScaleRequest(PreviewExecution):
     enabled_only: bool = False
     gateway_id: Optional[int] = None
     kw_gw_url: Optional[str] = None
     kw_gw_username: Optional[str] = None
     kw_gw_password: Optional[str] = None
-    ids: Optional[list] = None
     # 預設 1.1 秒/筆：Kepware API Gateway 限速為滑動視窗 60 次/分鐘（per 帳號+路徑），
     # 建點/Scale/刪除都打 /api/config/tags 共用同一額度；1.1 秒 ≈ 每分鐘 48 筆，留有安全餘裕。
     # 若 Gateway 端調高限速，可透過 UI 限速設定或請求參數調低此值加速。
     delay: float = 1.1
-    batch_size: int = 50
+    batch_size: int = Field(default=50, ge=1, strict=True)
     batch_pause: float = 5.0
 
 
@@ -1274,13 +1286,15 @@ def _load_route_context() -> dict:
     """載入路由判斷所需的全部資料（結構快取 channel 索引、對應表、Gateway 清單）。
     每個請求只在開頭呼叫一次，之後逐列判斷（_route_for）純記憶體運算、不再查 DB。"""
     site_map, zone_map = pg_client.get_route_maps()
+    gateways = pg_client.get_gateways()
     return {
         "channel_index": pg_client.get_channel_index(),
         "site_map": site_map,
         "zone_map": zone_map,
         # 系統只有 1 台 Gateway → 一律走單台旁路（行為與多 Gateway 改版前一致）
         "only_gateway_id": pg_client.get_only_gateway_id(),
-        "names": {g["id"]: g["name"] for g in pg_client.get_gateways()},
+        "names": {g["id"]: g["name"] for g in gateways},
+        "destinations": {g["id"]: (g["url"], g["username"]) for g in gateways},
     }
 
 
@@ -1417,7 +1431,8 @@ def _unroutable_digest(pairs: list) -> str:
     return "、".join(f"{_ROUTE_STATUS_LABELS.get(s, s)}（{s}）{n} 筆" for s, n in counts.items())
 
 
-def _plan_gateway_parts(items: list, gateway_id, kw_gw_url, kw_gw_username, kw_gw_password) -> _GatewayPlan:
+def _plan_gateway_parts(items: list, gateway_id, kw_gw_url, kw_gw_username, kw_gw_password,
+                        *, route_ctx=None) -> _GatewayPlan:
     """依請求欄位決定三種模式之一，產生 _GatewayPlan。items 每筆需含 tag_name / channel_name / site / zone。
 
     - 手動憑證（舊相容）：沒有 gateway_id 但有 kw_gw_url → 單一 part，不路由；
@@ -1437,7 +1452,7 @@ def _plan_gateway_parts(items: list, gateway_id, kw_gw_url, kw_gw_username, kw_g
                         list(items), cred)
         return _GatewayPlan("manual", [part], [], None)
 
-    ctx = _load_route_context()
+    ctx = route_ctx if route_ctx is not None else _load_route_context()
     names = ctx["names"]
     routes = [_resolve_route(it, ctx) for it in items]
 
@@ -1732,6 +1747,7 @@ def _kw_execute_worker(view, part) -> dict:
                 view.add_result(tag, "fail", reason)
                 view.push_progress(skipped + idx, total, success_count, len(failed), skipped)
                 continue
+            conflict = False
             try:
                 created = _kw_call_with_429_retry(
                     view, f"Tag {tag}",
@@ -1744,17 +1760,15 @@ def _kw_execute_worker(view, part) -> dict:
                         tag_group=item["tag_groups"] or None,
                         data_type=item.get("data_type", 8),
                     ))
-                success_ids.append(item["id"])
-                success_count += 1
-                existing = isinstance(created, dict) and created.get("already_exists")
-                view.add_result(tag, "success", "已存在" if existing else "")
-                _record_not_applied(view, part, warnings, "create", item, created)
-            except requests.HTTPError as e:
-                if e.response is not None and e.response.status_code == 409:
+                conflict = isinstance(created, dict) and created.get("already_exists") is True
+                if not conflict:
                     success_ids.append(item["id"])
                     success_count += 1
-                    view.add_result(tag, "success", "已存在")
-                else:
+                    view.add_result(tag, "success", "")
+                    _record_not_applied(view, part, warnings, "create", item, created)
+            except requests.HTTPError as e:
+                conflict = is_tag_conflict(e)
+                if not conflict:
                     status = e.response.status_code if e.response is not None else "?"
                     text = e.response.text[:200] if e.response is not None else str(e)
                     failed.append({"name": tag, "reason": f"HTTP {status}: {text}"})
@@ -1762,6 +1776,17 @@ def _kw_execute_worker(view, part) -> dict:
             except Exception as e:
                 failed.append({"name": tag, "reason": str(e)})
                 view.add_result(tag, "fail", str(e))
+
+            if conflict:
+                path = ".".join(x for x in (item["channel_name"], item["device_name"],
+                                              item["tag_groups"], tag) if x)
+                reason = f"Tag 衝突：{path}，已停止此台建點，請工程師核對路徑與感測器地址"
+                failed.append({"kind": "tag_conflict", "name": tag, "reason": reason,
+                               "path": path, "remaining": len(todo) - idx})
+                view.add_result(tag, "fail", reason)
+                view.push_log("error", reason)
+                view.push_progress(skipped + idx, total, success_count, len(failed), skipped)
+                break  # 只停止這個 part，其他 Gateway 照常進行。
 
             view.push_progress(skipped + idx, total, success_count, len(failed), skipped)
             _pace(view, delay)
@@ -2799,6 +2824,38 @@ def _structure_validation(item: dict, structure: dict) -> dict:
     }
 
 
+def _gateway_preview(user, req, items, ctx):
+    """推導與執行共用同一份逐列路由。validation 只是快取提示，不影響寫入。"""
+    destinations = {}
+    manual = (req.kw_gw_url or "").strip() if not req.gateway_id else ""
+    for item in items:
+        if manual:
+            item["route"] = dict(gateway_id=None, gateway_name=_display_url(manual),
+                                 status="manual", reason="手動指定 Gateway")
+        else:
+            item["route"] = _route_for(item, ctx)
+            gid = item["route"]["gateway_id"]
+            if gid is not None:
+                destinations[gid] = ctx["destinations"].get(gid)
+    step = "scale" if isinstance(req, (DeriveScaleRequest, ExecuteScaleRequest)) else "kw"
+    return import_preview.sign(user, step, req.gateway_id, getattr(req, "enabled_only", None),
+                               items, destinations, manual, req.kw_gw_username if manual else None)
+
+
+def _checked_gateway_plan(user, req, derived):
+    import_preview.check_ids(req.ids, derived)
+    ctx = _load_route_context()
+    import_preview.check(req.preview_token, _gateway_preview(user, req, derived, ctx))
+    plan = _plan_gateway_parts(derived, req.gateway_id, req.kw_gw_url,
+                               req.kw_gw_username, req.kw_gw_password, route_ctx=ctx)
+    # 憑證另查資料庫，送出前也要核對這次實際取得的目的地。
+    for part in plan.parts:
+        if part.gateway_id is not None:
+            actual = (part.payload["url"], part.payload["user"])
+            import_preview.require_current(actual == ctx["destinations"].get(part.gateway_id))
+    return plan
+
+
 @app.post("/api/kw/derive")
 async def kw_derive(req: DeriveRequest,
                     user: dict = Depends(require_role("admin", "operator"))):
@@ -2809,15 +2866,12 @@ async def kw_derive(req: DeriveRequest,
             page=0, page_size=None,
             tb_status=req.tb_status,
         )
-        rows = staging["data"]
-        if req.ids:
-            rows = [r for r in rows if r["id"] in req.ids]
+        rows = import_preview.select_rows(staging["data"], req.ids)
         results = pg_client.derive_kw_fields(rows)
 
         # 自動路由預覽：不論請求是否帶 gateway_id 都回傳 route（資料於此處一次取齊）
         route_ctx = _load_route_context()
-        for item in results:
-            item["route"] = _route_for(item, route_ctx)
+        token = _gateway_preview(user, req, results, route_ctx)
 
         if req.gateway_id:
             # 指定 gateway_id：全部對該台的結構快取驗證，與 route 無關
@@ -2836,7 +2890,7 @@ async def kw_derive(req: DeriveRequest,
                     structures[gid] = pg_client.get_structure(gid)
                 item["validation"] = _structure_validation(item, structures[gid])
 
-        return {"data": results, "total": len(results)}
+        return {"data": results, "total": len(results), "preview_token": token}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"推導失敗: {e}")
 
@@ -2850,14 +2904,14 @@ async def pg_derive_pg(req: DeriveRequest,
             page=0, page_size=None,
             pg_status=req.pg_status,
         )
-        rows = staging["data"]
-        if req.ids:
-            rows = [r for r in rows if r["id"] in req.ids]
+        rows = import_preview.select_rows(staging["data"], req.ids)
         results = pg_client.derive_pg_fields(rows)
         enabled = bool(os.getenv("COLLECTOR_DB_DATABASE", "").strip())
-        routes = resolve_targets(pg_client, (r["target_table"] for r in results),
-                                 pg_client.get_collector_jobs()) if enabled and results else {}
+        jobs = pg_client.get_collector_jobs() if enabled and results else []
+        routes = resolve_targets(pg_client, (r["target_table"] for r in results), jobs) if enabled else {}
         return {"data": results, "total": len(results),
+                "preview_token": import_preview.sign(user, "pg", enabled, results),
+                "routes_token": import_preview.routes_token(user, routes, jobs),
                 "collector_enabled": enabled, "collector_routes": routes,
                 "unmapped_count": sum(r["target_source"] != "mapping" for r in results)}
     except Exception as e:
@@ -2883,9 +2937,7 @@ async def kw_execute(req: ExecuteKwRequest, request: Request,
     排隊中的任務使用「送出當下」的推導快照，排隊期間若修改了手動覆寫，請取消後重送。"""
     try:
         staging = pg_client.get_staging_list(page=0, page_size=None, tb_status="pending")
-        rows = staging["data"]
-        if req.ids:
-            rows = [r for r in rows if r["id"] in req.ids]
+        rows = import_preview.execution_rows(req, staging["data"])
         _check_batch("kw_execute", len(rows))
         if not rows:
             raise HTTPException(status_code=400, detail="無待建點資料")
@@ -2893,8 +2945,7 @@ async def kw_execute(req: ExecuteKwRequest, request: Request,
         derived = pg_client.derive_kw_fields(rows)
         if not derived:
             raise HTTPException(status_code=400, detail="無待建點資料")
-        plan = _plan_gateway_parts(derived, req.gateway_id, req.kw_gw_url,
-                                   req.kw_gw_username, req.kw_gw_password)
+        plan = _checked_gateway_plan(user, req, derived)
     except HTTPException:
         raise
     except Exception as e:
@@ -2923,19 +2974,15 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
         staging = pg_client.get_staging_list(page=0, page_size=None, pg_status="pending")
         rows = staging["data"]
         log.info(f"[executePG] 取得 staging 資料 {len(rows)} 筆")
-        if req.ids is not None:
-            ids = set(req.ids)
-            rows = [r for r in rows if r["id"] in ids]
-            log.info(f"[executePG] 篩選後 {len(rows)} 筆")
+        rows = import_preview.execution_rows(req, rows)
         if req.collector is not None:
-            if not req.ids or set(req.collector) != {r["id"] for r in rows} or set(req.ids) != set(req.collector):
-                raise HTTPException(409, "暫存資料已變更或選取範圍不符，請重新推導 PG 欄位")
-        if not rows:
-            log.warning("[executePG] 無待寫入資料")
-            return {"inserted": 0, "skipped": 0, "errors": [], "message": "無待寫入資料"}
+            import_preview.require_current(set(req.ids) == set(req.collector))
 
         derived = pg_client.derive_pg_fields(rows)
         collector_db = os.getenv("COLLECTOR_DB_DATABASE", "").strip()
+        import_preview.check_ids(req.ids, derived)
+        import_preview.check(req.preview_token, import_preview.sign(user, "pg", bool(collector_db), derived))
+        import_preview.require_current(bool(collector_db) or req.collector is None)
         if collector_db:
             for d in derived:
                 if req.collector is not None:
@@ -2949,6 +2996,10 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
                     raise HTTPException(422, f"{d['tagname']} 缺少 Collector 目標表")
                 if d["scan_group"] not in ("low_freq", "high_freq"):
                     raise HTTPException(422, f"{d['tagname']} 的訂閱群組須為 low_freq 或 high_freq")
+
+            jobs = pg_client.get_collector_jobs()
+            routes = resolve_targets(pg_client, (d["target_table"] for d in derived), jobs)
+            import_preview.check(req.routes_token, import_preview.routes_token(user, routes, jobs))
 
         # 2. 寫入正式表
         pending = tag_delete.pending_names(pg_client, [r["tagname"] for r in derived])
@@ -3056,9 +3107,9 @@ def _scale_rows(req, status):
     rows = pg_client.get_staging_list(page=0, page_size=None, scale_status=status)["data"]
     if req.enabled_only:
         rows = [row for row in rows if row.get("scale_enabled")]
-    if req.ids:
-        rows = [row for row in rows if row["id"] in req.ids]
-    return rows
+    if isinstance(req, ExecuteScaleRequest):
+        return import_preview.execution_rows(req, rows)
+    return import_preview.select_rows(rows, req.ids)
 
 
 @app.post("/api/pg/derive/scale")
@@ -3069,13 +3120,13 @@ async def pg_derive_scale(req: DeriveScaleRequest,
         rows = _scale_rows(req, req.scale_status)
         results = pg_client.derive_scale_fields(rows)
         route_ctx = _load_route_context()
-        for item in results:
-            item["route"] = _route_for(item, route_ctx)
+        token = _gateway_preview(user, req, results, route_ctx)
         # 尚未在 Kepware 建點（tb_status != done）的筆數：Scale 是 PUT（更新語意），
         # 該 tag 若在 Kepware 不存在必然失敗；此處只提示、不阻擋
         # （合法用法：Kepware 上已手動建好點位，只想補設定）。
         not_built = sum(1 for r in rows if r.get("tb_status") != "done")
-        return {"data": results, "total": len(results), "not_built_count": not_built}
+        return {"data": results, "total": len(results), "not_built_count": not_built,
+                "preview_token": token}
     except Exception as e:
         log.error(f"[deriveScale] 推導失敗: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"推導失敗: {e}")
@@ -3101,8 +3152,7 @@ async def pg_execute_scale(req: ExecuteScaleRequest, request: Request,
             raise HTTPException(status_code=400,
                                 detail="無啟用 Scale 的資料（scale_enabled=false 或缺少範圍值）")
 
-        plan = _plan_gateway_parts(derived, req.gateway_id, req.kw_gw_url,
-                                   req.kw_gw_username, req.kw_gw_password)
+        plan = _checked_gateway_plan(user, req, derived)
     except HTTPException:
         raise
     except Exception as e:
@@ -3187,8 +3237,9 @@ def collector_routes(req: RouteRequest, user: dict = Depends(require_role("admin
     jobs = pg_client.get_collector_jobs()
     legacy = not jobs and all(os.getenv(k, "").strip() for k in
                               ("COLLECTOR_RELOAD_URL", "COLLECTOR_RELOAD_TOKEN"))
-    return {"jobs": jobs, "routes": resolve_targets(pg_client, req.targets, jobs),
-            "legacy_available": legacy}
+    routes = resolve_targets(pg_client, req.targets, jobs)
+    return {"jobs": jobs, "routes": routes, "legacy_available": legacy,
+            "routes_token": import_preview.routes_token(user, routes, jobs)}
 
 
 @app.post("/api/collector/reload")

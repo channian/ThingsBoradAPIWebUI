@@ -14,6 +14,7 @@ const TaskPanel = {
             if (g.state === 'queued') return g.position ? `排隊中（前面 ${g.position} 個）` : '排隊中'
             if (g.state === 'running') return '執行中'
             if (g.state === 'cancelled') return '已取消'
+            if (g.state === 'conflict') return '衝突停送'
             if (g.state === 'failed') return '失敗'
             // done：任務被取消且這台還有沒處理完的筆數 → 視為已取消
             if (props.task.cancelled && (g.success + g.fail + g.skip) < g.total) return '已取消'
@@ -23,7 +24,7 @@ const TaskPanel = {
             const t = stateText(g)
             if (g.state === 'queued') return 'pill-warn'
             if (g.state === 'running') return 'pill-info'
-            if (g.state === 'failed') return 'pill-err'
+            if (g.state === 'failed' || g.state === 'conflict') return 'pill-err'
             if (t === '已取消') return 'pill-muted'
             return 'pill-ok'
         }
@@ -142,10 +143,10 @@ createApp({
             routeDataVersion.value = 0
             Object.assign(imp, { fileName: null, totalRows: 0, headers: [], preview: [], importing: false, result: null, uploadId: null })
             Object.assign(staging, { data: [], total: 0, page: 0, totalPages: 0, filterTb: '', filterPg: '', filterScale: '', clearing: false, deleting: false, selectedIds: [] })
-            Object.assign(kwDerive, { data: [], loading: false, executing: false, savingOverrides: false, task: _newTask(), derivedGw: undefined, derivedVer: 0 })
-            Object.assign(pgDerive, { data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '' })
+            Object.assign(kwDerive, { data: [], loading: false, executing: false, savingOverrides: false, task: _newTask(), previewToken: '', derivedGw: undefined, derivedVer: 0 })
+            Object.assign(pgDerive, { data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '', previewToken: '', routesToken: '' })
             refForm.key = refForm.value = ''
-            Object.assign(scaleDerive, { data: [], loading: false, executing: false, task: _newTask(), notBuiltCount: 0, derivedGw: undefined, derivedVer: 0 })
+            Object.assign(scaleDerive, { data: [], loading: false, executing: false, task: _newTask(), notBuiltCount: 0, previewToken: '', derivedGw: undefined, derivedVer: 0 })
             Object.assign(collectorState, { testing: false, status: null, message: '' })
             jobsRequest++; previewRequest++; clearTimeout(previewTimer)
             Object.assign(jobs, { list: [], targets: {}, routes: {}, results: {}, lastTest: null, selected: [],
@@ -499,6 +500,7 @@ createApp({
             try {
                 const resp = await fetch(url, { method: 'POST', headers: _headers(), body: JSON.stringify(body) })
                 if (!resp.ok) {
+                    ts.stale = resp.status === 409
                     ts.error = `${what}未送出（HTTP ${resp.status}）：${await _respDetail(resp)}`
                     return false
                 }
@@ -539,6 +541,12 @@ createApp({
             }
         }
 
+        async function _refreshAfterTask(owner, ts, afterDone) {
+            if (!ts.done || !afterDone) return
+            if (ts.summary?.conflicts?.length) owner.previewToken = ''
+            else await afterDone()
+        }
+
         // 一個執行流程：送出 → 追蹤到結束 → afterDone（重新推導）。executing 從送出一路到結束（含排隊中），
         // 避免重複送出。owner 是 kwDerive / scaleDerive / delState。
         async function _runGatewayTask(owner, url, body, what, afterDone) {
@@ -549,9 +557,12 @@ createApp({
             try {
                 if (await _startTask(ts, url, body, what)) await _trackTask(ts)
             } finally {
-                if (epoch === _taskEpoch) owner.executing = false
+                if (epoch === _taskEpoch) {
+                    if (ts.stale && body.preview_token) owner.previewToken = ''
+                    owner.executing = false
+                }
             }
-            if (epoch === _taskEpoch && ts.done && afterDone) await afterDone()
+            if (epoch === _taskEpoch) await _refreshAfterTask(owner, ts, afterDone)
         }
 
         // 輪詢連續失敗後使用者按「繼續追蹤」
@@ -562,7 +573,7 @@ createApp({
             const epoch = _taskEpoch
             try { await _trackTask(ts) }
             finally { if (epoch === _taskEpoch) owner.executing = false }
-            if (epoch === _taskEpoch && ts.done && afterDone) await afterDone()
+            if (epoch === _taskEpoch) await _refreshAfterTask(owner, ts, afterDone)
         }
 
         // 取消任務（進度區與作業佇列共用）。回 {ok, status, detail}；409＝已結束，視為正常。
@@ -644,11 +655,14 @@ createApp({
         const kwDerive = reactive({
             data: [], loading: false, executing: false, savingOverrides: false,
             delay: 1.1, batchSize: 50, batchPause: 5, task: _newTask(),
-            derivedGw: undefined, derivedVer: 0,
+            previewToken: '', derivedGw: undefined, derivedVer: 0,
         })
+        const validBatch = size => Number.isInteger(size) && size > 0
+        const kwBusy = computed(() => kwDerive.loading || kwDerive.executing || kwDerive.savingOverrides)
+        const kwDirty = computed(() => kwDerive.data.some(_kwRowChanged))
         const kwRoute = computed(() => _routeSummary(kwDerive.data))
         const kwStale = computed(() => kwDerive.data.length > 0
-            && (kwDerive.derivedGw !== selectedGwId.value || kwDerive.derivedVer !== routeDataVersion.value))
+            && (!kwDerive.previewToken || kwDerive.derivedGw !== selectedGwId.value || kwDerive.derivedVer !== routeDataVersion.value))
 
         // Kepware tag 資料型別 enum（依 Kepware API Gateway 文件）；實務上 9 成為 Float。
         // 但只有 KW_DATA_TYPES_CONFIRMED 列出的編號經過實測確認，其餘編號未驗證（選錯會建出錯誤型態的點位）。
@@ -706,29 +720,41 @@ createApp({
                 || row.data_type !== row._origDataType
         }
 
-        // keepTask=true：任務結束後自動重新推導時使用，保留進度區的結果摘要；手動按「推導欄位」則清掉舊結果
-        async function deriveKw(keepTask) {
-            kwDerive.loading = true
-            if (keepTask !== true && !kwDerive.executing) kwDerive.task = _newTask()
+        // 記住請求送出當下的路由版本，避免推導途中切換 Gateway 後誤用舊結果。
+        async function deriveGateway(owner, url, body, keepTask) {
+            if (owner.loading || owner.executing || owner.savingOverrides) return
+            const epoch = _taskEpoch
+            const version = routeDataVersion.value
+            if (selectedGwId.value) body.gateway_id = selectedGwId.value
+            owner.loading = true
+            owner.previewToken = ''
+            if (keepTask !== true) owner.task = _newTask()
             try {
-                // 自動模式不帶 gateway_id（後端對每筆路由到的那台做結構驗證）；單台模式帶 gateway_id
-                const body = { tb_status: 'pending' }
-                if (selectedGwId.value) body.gateway_id = selectedGwId.value
-                const resp = await fetch('/api/kw/derive', {
-                    method: 'POST', headers: _headers(), body: JSON.stringify(body),
-                })
+                const resp = await fetch(url, { method: 'POST', headers: _headers(), body: JSON.stringify(body) })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
-                kwDerive.data = data.data || []
-                kwDerive.data.forEach(_stampKwOrig)
-                kwDerive.derivedGw = body.gateway_id || null
-                kwDerive.derivedVer = routeDataVersion.value
-            } catch (e) { alert('推導失敗: ' + e.message) }
-            finally { kwDerive.loading = false }
+                if (epoch !== _taskEpoch) return
+                owner.data = data.data || []
+                if (owner === kwDerive) owner.data.forEach(_stampKwOrig)
+                else owner.notBuiltCount = data.not_built_count || 0
+                owner.previewToken = data.preview_token || ''
+                owner.derivedGw = body.gateway_id || null
+                owner.derivedVer = version
+            } catch (e) { if (epoch === _taskEpoch) alert('推導失敗：' + e.message) }
+            finally { if (epoch === _taskEpoch) owner.loading = false }
+        }
+
+        function deriveKw(keepTask) {
+            return deriveGateway(kwDerive, '/api/kw/derive', { tb_status: 'pending' }, keepTask)
+        }
+
+        function gatewayBody(owner) {
+            return { ids: owner.data.map(r => r.id), preview_token: owner.previewToken,
+                gateway_id: owner.derivedGw, delay: owner.delay, batch_size: owner.batchSize, batch_pause: owner.batchPause }
         }
 
         async function saveAllKwOverrides() {
-            if (!kwDerive.data.length) return
+            if (!kwDerive.data.length || kwBusy.value) return
             const changed = kwDerive.data.filter(_kwRowChanged)
             if (!changed.length) { alert('沒有欄位變更，無需儲存'); return }
             // 變更列中有使用未驗證資料型態者：先確認（只提醒，不禁止）
@@ -737,10 +763,13 @@ createApp({
                 `有 ${unverified.length} 筆變更使用了尚未經實測確認的資料型態（${_kwUnverifiedUsed(unverified.map(r => r.data_type))}）。\n`
                 + `目前只有 ${_kwConfirmedNames()} 已確認；型態編號選錯會建出錯誤型態的點位，請先在 Kepware 確認對應的編號。\n\n`
                 + `確定要儲存這 ${changed.length} 筆變更嗎？`)) return
+            const epoch = _taskEpoch
+            kwDerive.previewToken = ''
             kwDerive.savingOverrides = true
             let saved = 0
             let errorMsg = ''
             for (const row of changed) {
+                if (epoch !== _taskEpoch) return
                 try {
                     const resp = await fetch('/api/pg/staging/kw-override', {
                         method: 'POST', headers: _headers(),
@@ -761,6 +790,7 @@ createApp({
                     _stampKwOrig(row)
                 } catch (e) { errorMsg = e.message; break }
             }
+            if (epoch !== _taskEpoch) return
             kwDerive.savingOverrides = false
             if (errorMsg) {
                 alert(`儲存失敗：${errorMsg}\n（已成功 ${saved} / ${changed.length} 筆，其餘未處理）`)
@@ -772,26 +802,21 @@ createApp({
         }
 
         async function executeKw() {
-            if (!kwDerive.data.length || kwDerive.executing) return
+            if (!kwDerive.data.length || kwBusy.value
+                || kwStale.value || kwDirty.value || !validBatch(kwDerive.batchSize)) return
             const s = kwRoute.value
             if (!s.willSend) {
                 alert('目前推導結果中沒有可送出的資料（全部無法判斷所屬 Gateway' + (selectedGwId.value ? '，或屬於其他 Gateway' : '') + '）。\n請確認各 Gateway 已同步結構，或到「設定 › Gateway 對應表」設定棟別/園區後重新推導。')
                 return
             }
-            const unsaved = kwDerive.data.filter(_kwRowChanged).length
-            // 本次將送出的列中使用未驗證資料型態者。後端用「已儲存」的型態建點（未儲存的下拉修改不會套用），
-            // 所以以推導／儲存當時的值 _origDataType 判斷，而不是下拉目前的值。
             const unverified = kwDerive.data.filter(r => !routeBlocked(r) && !rowSkipped(r) && kwTypeUnverified(r._origDataType))
             const typeWarn = unverified.length
                 ? `\n\n⚠⚠ 警告：其中 ${unverified.length} 筆使用尚未經實測確認的資料型態（${_kwUnverifiedUsed(unverified.map(r => r._origDataType))}）。\n`
                   + `目前只有 ${_kwConfirmedNames()} 已確認；型態編號選錯會建出錯誤型態的點位，請先在 Kepware 確認對應的編號。`
                 : ''
             if (!confirm(`確定要建立 ${s.willSend} 筆 Tag 到 Kepware？\nGateway：${_gwModeText()}${_sendNotes(s)}`
-                + (unsaved ? `\n⚠ 有 ${unsaved} 筆欄位修改尚未儲存，執行時不會套用（請先按「儲存覆寫」）` : '')
                 + typeWarn)) return
-            // 自動模式不帶 gateway_id；單台模式帶 gateway_id
-            const body = { delay: kwDerive.delay, batch_size: kwDerive.batchSize, batch_pause: kwDerive.batchPause }
-            if (selectedGwId.value) body.gateway_id = selectedGwId.value
+            const body = gatewayBody(kwDerive)
             await _runGatewayTask(kwDerive, '/api/kw/execute', body, '建點', () => deriveKw(true))
         }
 
@@ -803,7 +828,7 @@ createApp({
         }
 
         // Step 4: PG Derive + Execute
-        const pgDerive = reactive({ data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '' })
+        const pgDerive = reactive({ data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '', previewToken: '', routesToken: '' })
         const scanGroups = ['high_freq', 'low_freq']
         const pgUnmapped = computed(() => pgDerive.collector
             ? pgDerive.data.filter(r => r.target_source !== 'mapping').length : 0)
@@ -821,6 +846,7 @@ createApp({
             pgDerive.checking = false
             pgDerive.loading = true
             if (keepResult !== true) pgDerive.result = null
+            pgDerive.previewToken = pgDerive.routesToken = ''
             pgDerive.data = []
             pgDerive.batchGroup = ''
             try {
@@ -831,6 +857,8 @@ createApp({
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const data = await resp.json()
                 if (seq !== previewRequest) return
+                pgDerive.previewToken = data.preview_token || ''
+                pgDerive.routesToken = data.routes_token || ''
                 pgDerive.routes = data.collector_routes || {}
                 pgDerive.collector = data.collector_enabled
                 pgDerive.data = (data.data || []).map(r => ({ ...r, initialTarget: r.target_table }))
@@ -838,13 +866,16 @@ createApp({
             finally { if (seq === previewRequest) pgDerive.loading = false }
         }
 
+        const pgStale = computed(() => !pgDerive.previewToken || (pgDerive.collector && !pgDerive.routesToken))
+
         async function executePg() {
-            if (pgDerive.checking || jobs.running !== null || !pgDerive.data.length || pgInvalid.value || pgDerive.executing || pgDerive.loading) return
+            if (pgStale.value || pgDerive.checking || jobs.running !== null || !pgDerive.data.length || pgInvalid.value || pgDerive.executing || pgDerive.loading) return
             const warning = pgUnmapped.value ? `有 ${pgUnmapped.value} 筆缺少目標表對照，請確認已核對表內的建議或手動填入值。\n` : ''
             const routeWarning = pgUnrouted.value ? `有 ${pgUnrouted.value} 筆查無唯一啟用的 Job，寫入後不會自動勾選 Reload。\n` : ''
             if (!confirm(`${warning}${routeWarning}確定要將 ${pgDerive.data.length} 筆資料寫入 PG 正式表${pgDerive.collector ? '及 Collector' : ''}？`)) return
-            const body = { ids: pgDerive.data.map(r => r.id) }
+            const body = { ids: pgDerive.data.map(r => r.id), preview_token: pgDerive.previewToken }
             if (pgDerive.collector) {
+                body.routes_token = pgDerive.routesToken
                 body.collector = Object.fromEntries(pgDerive.data.map(r => [r.id, {
                     scan_group: r.scan_group, unit: r.unit, target_table: r.target_table.trim(),
                 }]))
@@ -855,6 +886,7 @@ createApp({
                 const resp = await fetch('/api/pg/execute/pg', {
                     method: 'POST', headers: _headers(), body: JSON.stringify(body),
                 })
+                if (resp.status === 409 && epoch === _taskEpoch) pgDerive.previewToken = ''
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const result = await resp.json()
                 if (epoch !== _taskEpoch) return
@@ -872,42 +904,27 @@ createApp({
             data: [], loading: false, executing: false,
             delay: 1.1, batchSize: 50, batchPause: 5, task: _newTask(),
             notBuiltCount: 0,   // 本批中尚未在 Kepware 建點（tb_status != done）的筆數
-            derivedGw: undefined, derivedVer: 0,
+            previewToken: '', derivedGw: undefined, derivedVer: 0,
         })
         const scaleRoute = computed(() => _routeSummary(scaleDerive.data))
         const scaleStale = computed(() => scaleDerive.data.length > 0
-            && (scaleDerive.derivedGw !== selectedGwId.value || scaleDerive.derivedVer !== routeDataVersion.value))
+            && (!scaleDerive.previewToken || scaleDerive.derivedGw !== selectedGwId.value || scaleDerive.derivedVer !== routeDataVersion.value))
 
-        // keepTask=true：任務結束後自動重新推導，保留進度區的結果摘要
-        async function deriveScale(keepTask) {
-            scaleDerive.loading = true
-            if (keepTask !== true && !scaleDerive.executing) scaleDerive.task = _newTask()
-            try {
-                const resp = await fetch('/api/pg/derive/scale', {
-                    method: 'POST', headers: _headers(),
-                    body: JSON.stringify({ scale_status: 'pending', enabled_only: true }),
-                })
-                if (!resp.ok) throw new Error(await _respDetail(resp))
-                const data = await resp.json()
-                scaleDerive.data = data.data || []
-                scaleDerive.notBuiltCount = data.not_built_count || 0
-                scaleDerive.derivedGw = selectedGwId.value || null
-                scaleDerive.derivedVer = routeDataVersion.value
-            } catch (e) { alert('Scale 推導失敗: ' + e.message) }
-            finally { scaleDerive.loading = false }
+        function deriveScale(keepTask) {
+            return deriveGateway(scaleDerive, '/api/pg/derive/scale',
+                { scale_status: 'pending', enabled_only: true }, keepTask)
         }
 
         async function executeScale() {
-            if (!scaleDerive.data.length || scaleDerive.executing) return
+            if (!scaleDerive.data.length || scaleDerive.executing || scaleDerive.loading
+                || scaleStale.value || !validBatch(scaleDerive.batchSize)) return
             const s = scaleRoute.value
             if (!s.willSend) {
                 alert('目前推導結果中沒有可送出的資料（全部無法判斷所屬 Gateway' + (selectedGwId.value ? '，或屬於其他 Gateway' : '') + '）。\n請確認各 Gateway 已同步結構，或到「設定 › Gateway 對應表」設定棟別/園區後重新推導。')
                 return
             }
             if (!confirm(`確定要設定 ${s.willSend} 筆 Tag 的 Scale？\nGateway：${_gwModeText()}${_sendNotes(s)}`)) return
-            // 自動模式不帶 gateway_id；單台模式帶 gateway_id
-            const body = { enabled_only: true, delay: scaleDerive.delay, batch_size: scaleDerive.batchSize, batch_pause: scaleDerive.batchPause }
-            if (selectedGwId.value) body.gateway_id = selectedGwId.value
+            const body = { ...gatewayBody(scaleDerive), enabled_only: true }
             await _runGatewayTask(scaleDerive, '/api/pg/execute/scale', body, 'Scale 設定', () => deriveScale(true))
         }
 
@@ -945,12 +962,16 @@ createApp({
         function refreshPreviewJobs() {
             const seq = ++previewRequest
             clearTimeout(previewTimer)
+            pgDerive.routesToken = ''
             pgDerive.checking = true
             previewTimer = setTimeout(async () => {
                 try {
                     const names = [...new Set(pgDerive.data.map(r => r.target_table.trim()).filter(Boolean))]
                     const data = await lookupJobs(names)
-                    if (seq === previewRequest) pgDerive.routes = data.routes
+                    if (seq === previewRequest) {
+                        pgDerive.routes = data.routes
+                        pgDerive.routesToken = data.routes_token || ''
+                    }
                 } catch (e) {
                     if (seq === previewRequest) pgDerive.routes = {}
                 } finally { if (seq === previewRequest) pgDerive.checking = false }
@@ -1660,7 +1681,7 @@ createApp({
             imp, handleFile, onDrop, importToStaging, resetUpload,
             staging, loadStaging, clearStaging, toggleStagingSelectAll, toggleStagingRow, deleteSelectedStaging,
             kwDerive, KW_DATA_TYPES, KW_DATA_TYPE_UNVERIFIED_TIP, kwTypeUnverified, kwTypeKnown, deriveKw, executeKw, saveAllKwOverrides, rowStatus,
-            kwRoute, kwStale, scaleRoute, scaleStale, routeBlocked, rowSkipped, routeBadge,
+            validBatch, kwBusy, kwDirty, pgStale, kwRoute, kwStale, scaleRoute, scaleStale, routeBlocked, rowSkipped, routeBadge,
             cancelTask, resumeTask,
             pgDerive, derivePg, executePg, pgUnmapped, pgInvalid, scanGroups, applyScanGroup,
             scaleDerive, deriveScale, executeScale,

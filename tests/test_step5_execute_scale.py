@@ -14,6 +14,7 @@ AST／字串靜態檢查完全抓不到（`skip_ids`、`continue`、`skip_status
 """
 
 import app.main as m
+from tests.exec_helpers import post_scale
 from app.gateway_queue import gateway_key
 from tests.fake_kepware import (
     wait_lock_released,
@@ -93,11 +94,7 @@ def test_step5_execute_scale_end_to_end(api_client, admin_headers, monkeypatch):
 
     gw = create_test_gateway(m.pg_client, m._encrypt_password, name="step5-gw")
 
-    resp = api_client.post(
-        "/api/pg/execute/scale",
-        json={"gateway_id": gw["id"], "delay": 0, "batch_size": 50, "batch_pause": 0},
-        headers=admin_headers,
-    )
+    resp = post_scale(api_client, admin_headers, gateway_id=gw["id"])
     assert resp.status_code == 200, resp.text
     task_id = resp.json()["task_id"]
 
@@ -152,11 +149,7 @@ def test_step5_execute_scale_end_to_end(api_client, admin_headers, monkeypatch):
     gw_key = gateway_key(gw["id"], gw["url"])
     assert wait_lock_released(m, gw_key), "任務結束後佇列應該已經釋放"
 
-    resp2 = api_client.post(
-        "/api/pg/execute/scale",
-        json={"gateway_id": gw["id"], "delay": 0, "batch_size": 50, "batch_pause": 0},
-        headers=admin_headers,
-    )
+    resp2 = post_scale(api_client, admin_headers, gateway_id=gw["id"])
     assert resp2.status_code == 200, resp2.text
     assert resp2.json()["queued"] is False, resp2.json()
     # 把第二次任務（只剩 C 一筆，仍會失敗）跑完，避免殘留背景執行緒影響後續測試

@@ -290,21 +290,22 @@
                             </details>
                         </div>
                         <div style="display:flex;gap:8px;margin-bottom:12px">
-                            <button class="btn btn-outline" @click="deriveKw" :disabled="kwDerive.loading">
+                            <button class="btn btn-outline" @click="deriveKw" :disabled="kwBusy">
                                 {{ kwDerive.loading ? '推導中…' : '推導欄位' }}
                             </button>
-                            <button class="btn btn-outline" @click="saveAllKwOverrides" :disabled="kwDerive.savingOverrides || !kwDerive.data.length">
+                            <button class="btn btn-outline" @click="saveAllKwOverrides" :disabled="kwBusy || !kwDerive.data.length">
                                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:13px;height:13px"><path d="M3 8l3.5 3.5L13 4"/></svg>
                                 {{ kwDerive.savingOverrides ? '儲存中…' : '儲存覆寫' }}
                             </button>
-                            <button class="btn btn-primary" @click="executeKw" :disabled="kwDerive.executing || !kwDerive.data.length">
+                            <button class="btn btn-primary" @click="executeKw" :disabled="kwBusy || !kwDerive.data.length || kwStale || !validBatch(kwDerive.batchSize) || kwDirty">
                                 {{ kwDerive.executing ? (kwDerive.task.status === 'queued' ? '排隊中…' : '建點中…') : '執行建點' }}
                             </button>
                         </div>
-                        <div v-if="kwStale" class="banner warn" style="margin-bottom:12px">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:14px;height:14px;flex-shrink:0"><path d="M8 1l7 13H1L8 1zM8 6v3M8 11v.5"/></svg>
-                            <span>Gateway 選擇、結構同步或對應表已變更，下方的 Gateway／驗證欄位可能已過期。<button class="link-btn" @click="deriveKw">重新推導</button>（未儲存的欄位修改會被覆蓋）</span>
+                        <div v-if="kwDirty" class="banner warn">請先儲存覆寫。重新推導會捨棄未儲存的修改。</div>
+                        <div v-if="kwStale && !kwBusy" class="banner warn">
+                            預覽已失效，請重新推導並核對 Gateway 和點位，再執行作業。
                         </div>
+                        <div v-if="kwDerive.data.length && !validBatch(kwDerive.batchSize)" class="banner err">批次大小須為正整數。</div>
                         <div v-if="kwDerive.data.length">
                             <!-- 限速設定 -->
                             <div style="display:flex;gap:16px;align-items:center;margin-bottom:12px;padding:10px 14px;background:var(--soft);border:1px solid var(--line);border-radius:8px;flex-wrap:wrap">
@@ -373,12 +374,12 @@
                                             <span v-if="rowSkipped(r)" class="pill pill-muted" title="單台模式：屬於其他 Gateway，不會送出">將略過</span>
                                             <div v-if="routeBlocked(r)" class="route-reason">{{ r.route.reason }}</div>
                                         </td>
-                                        <td><input class="input input-kw" v-model="r.channel_name"></td>
-                                        <td><input class="input input-kw" v-model="r.device_name"></td>
-                                        <td><input class="input input-kw td-mono" v-model="r.tag_groups"></td>
+                                        <td><input class="input input-kw" v-model="r.channel_name" :disabled="kwBusy"></td>
+                                        <td><input class="input input-kw" v-model="r.device_name" :disabled="kwBusy"></td>
+                                        <td><input class="input input-kw td-mono" v-model="r.tag_groups" :disabled="kwBusy"></td>
                                         <td>
                                             <div class="dt-cell">
-                                                <select class="select input-kw" v-model.number="r.data_type" style="font-size:12px;padding:2px 4px">
+                                                <select class="select input-kw" v-model.number="r.data_type" :disabled="kwBusy" style="font-size:12px;padding:2px 4px">
                                                     <optgroup label="已確認">
                                                         <option v-for="t in KW_DATA_TYPES.confirmed" :key="t.v" :value="t.v">{{ t.label }}</option>
                                                     </optgroup>
@@ -411,9 +412,12 @@
                             <button class="btn btn-outline" @click="derivePg()" :disabled="pgDerive.loading || pgDerive.executing">
                                 {{ pgDerive.loading ? '推導中…' : '推導 PG 欄位' }}
                             </button>
-                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || pgDerive.loading || !pgDerive.data.length || pgInvalid || pgDerive.checking || jobs.running !== null">
+                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || pgDerive.loading || !pgDerive.data.length || pgInvalid || pgStale || pgDerive.checking || jobs.running !== null">
                                 {{ pgDerive.executing ? '寫入中…' : '執行寫入' }}
                             </button>
+                        </div>
+                        <div v-if="pgDerive.data.length && pgStale && !pgDerive.checking" class="banner warn">
+                            尚未取得有效的預覽或 Job 對應，請重新推導 PG 欄位。
                         </div>
                         <template v-if="pgDerive.data.length && pgDerive.collector">
                             <div v-if="pgDerive.checking" class="banner" role="status">正在核對 Endpoint 與 Job…</div>
@@ -526,17 +530,17 @@
                             <span :class="{ on: !!selectedGwId }">選定單台＝只處理屬於這台的點，其他台的點會略過</span>。
                         </div>
                         <div style="display:flex;gap:8px;margin-bottom:12px">
-                            <button class="btn btn-outline" @click="deriveScale" :disabled="scaleDerive.loading">
+                            <button class="btn btn-outline" @click="deriveScale" :disabled="scaleDerive.loading || scaleDerive.executing">
                                 {{ scaleDerive.loading ? '推導中…' : '推導 Scale' }}
                             </button>
-                            <button class="btn btn-primary" @click="executeScale" :disabled="scaleDerive.executing || !scaleDerive.data.length">
+                            <button class="btn btn-primary" @click="executeScale" :disabled="scaleDerive.loading || scaleDerive.executing || !scaleDerive.data.length || scaleStale || !validBatch(scaleDerive.batchSize)">
                                 {{ scaleDerive.executing ? (scaleDerive.task.status === 'queued' ? '排隊中…' : '設定中…') : '執行 Scale' }}
                             </button>
                         </div>
-                        <div v-if="scaleStale" class="banner warn" style="margin-bottom:12px">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:14px;height:14px;flex-shrink:0"><path d="M8 1l7 13H1L8 1zM8 6v3M8 11v.5"/></svg>
-                            <span>Gateway 選擇、結構同步或對應表已變更，下方的 Gateway 欄位可能已過期。<button class="link-btn" @click="deriveScale">重新推導</button></span>
+                        <div v-if="scaleStale && !scaleDerive.loading && !scaleDerive.executing" class="banner warn">
+                            預覽已失效，請重新推導並核對 Gateway 和點位，再執行作業。
                         </div>
+                        <div v-if="scaleDerive.data.length && !validBatch(scaleDerive.batchSize)" class="banner err">批次大小須為正整數。</div>
                         <div v-if="scaleDerive.data.length">
                             <!-- 限速設定 -->
                             <div style="display:flex;gap:16px;align-items:center;margin-bottom:12px;padding:10px 14px;background:var(--soft);border:1px solid var(--line);border-radius:8px;flex-wrap:wrap">
@@ -1022,7 +1026,11 @@
                                     <td>{{ h.csv_filename || '—' }}</td>
                                     <td>{{ h.total }}</td>
                                     <td style="color:var(--ok)">{{ h.success }}</td>
-                                    <td style="color:var(--err)">{{ h.fail }}</td>
+                                    <td style="color:var(--err)">{{ h.fail }}
+                                        <div v-for="item in h.conflicts" :key="item.gateway">
+                                            {{ item.gateway }} 衝突停送，{{ item.path }}，後續 {{ item.remaining }} 筆未送出
+                                        </div>
+                                    </td>
                                     <td style="font-size:12px;font-family:var(--font-mono)">{{ formatTime(h.started_at) }}</td>
                                     <td v-if="auth.role === 'admin'">
                                         <button class="btn btn-outline btn-sm" @click="openTaskLogs(h.task_id)">任務日誌</button>
@@ -1591,7 +1599,11 @@
     <div v-if="task.summary" class="task-result"
          :style="{ background: task.summary.cancelled ? 'var(--warn-soft)' : (task.summary.fail ? 'var(--err-soft)' : 'var(--ok-soft)') }">
         <div style="font-weight:600">
-            {{ label }}{{ task.summary.cancelled ? '已取消' : '完成' }}：成功 {{ task.summary.success }} 筆，失敗 {{ task.summary.fail }} 筆<template v-if="task.summary.skip">，略過 {{ task.summary.skip }} 筆</template>
+            {{ label }}{{ task.summary.cancelled ? '已取消' : task.summary.conflicts?.length ? '有衝突' : '完成' }}：成功 {{ task.summary.success }} 筆，失敗 {{ task.summary.fail }} 筆<template v-if="task.summary.skip">，略過 {{ task.summary.skip }} 筆</template>
+        </div>
+        <div v-for="item in task.summary.conflicts" :key="item.gateway" role="alert" style="margin-top:6px;overflow-wrap:anywhere">
+            <strong>{{ item.gateway }} 已停送</strong>　{{ item.path }} 發生衝突，後續 {{ item.remaining }} 筆未送出。
+            衝突點與未送出的點保留 pending，請工程師核對路徑與感測器地址後重新推導。
         </div>
         <div v-if="task.summary.cancelled" style="margin-top:4px">已取消，{{ task.summary.cancelled_remaining || 0 }} 筆未處理（已完成的點位不會復原）</div>
         <div v-if="task.summary.blocked" style="margin-top:4px;color:#A8650F">⚠ {{ task.summary.blocked }} 筆無法判斷所屬 Gateway，未送出（已計入失敗）</div>

@@ -85,8 +85,11 @@ def test_preview_overrides_and_successful_targets(api_client):
     fields = {r["id"]: dict(scan_group="high_freq", unit="",
               target_table="Zone8_K88_PMS" if r["tagname"] != "T0" else r["target_table"])
               for r in preview["data"]}
+    routes = api_client.post(ROUTES, headers=OP, json={"targets": [v["target_table"] for v in fields.values()]})
     result = api_client.post("/api/pg/execute/pg", headers=OP,
-                             json={"ids": list(fields), "collector": fields}).json()
+                             json={"ids": list(fields), "collector": fields,
+                                   "preview_token": preview["preview_token"],
+                                   "routes_token": routes.json()["routes_token"]}).json()
     assert result["collector_inserted"] == 2
     assert result["collector_targets"] == {"Zone1_K3B_PMS": 1, "Zone8_K88_PMS": 1}
     routes = api_client.post(ROUTES, headers=OP, json={"targets": [

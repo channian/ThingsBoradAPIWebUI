@@ -49,6 +49,7 @@ STATE_RUNNING = "running"
 STATE_DONE = "done"
 STATE_CANCELLED = "cancelled"
 STATE_FAILED = "failed"
+STATE_CONFLICT = "conflict"
 
 
 def _now_iso() -> str:
@@ -223,7 +224,10 @@ class _Job:
         self._mark_running(index)
         try:
             raw = self.worker(PartView(self, index), part)
-            return STATE_DONE, self._normalize(part, raw)
+            result = self._normalize(part, raw)
+            if any(isinstance(e, dict) and e.get("kind") == "tag_conflict" for e in result["errors"]):
+                return STATE_CONFLICT, result
+            return STATE_DONE, result
         except Exception as e:
             # 該 part 全數記為失敗，不影響其他 part；worker 應自行處理逐筆例外，這裡只是最後防線
             log.exception("worker 例外 (task=%s, gateway=%s)", task.id, part.name)
@@ -291,7 +295,7 @@ class _Job:
                              "success": res["success"], "fail": res["fail"], "skip": res["skip"]})
         for b in self.blocked:
             errors.append({"name": b.get("name", ""), "reason": b.get("reason", ""), "gateway": None})
-        return {
+        summary = {
             "total": total + nb,
             "success": success,
             "fail": fail + nb,
@@ -303,6 +307,11 @@ class _Job:
             "blocked": nb,
             "details": details,
         }
+
+        conflicts = [e for e in errors if e.get("kind") == "tag_conflict"]
+        if conflicts:
+            summary["conflicts"] = conflicts
+        return summary
 
     def complete(self) -> None:
         """組裝總摘要並 push_complete，再呼叫 on_all_done。任何例外只記 log，不外洩。"""

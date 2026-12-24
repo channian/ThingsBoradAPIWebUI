@@ -11,6 +11,7 @@ tb_status 狀態更新、429 重試在真實流程中是否真的有接上、log
 import requests
 
 import app.main as m
+from tests.exec_helpers import post_kw
 from app.gateway_queue import gateway_key
 from tests.fake_kepware import (
     wait_lock_released,
@@ -69,7 +70,7 @@ def test_step3_create_tag_payload_and_group_dedup(api_client, admin_headers, mon
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client(state))
     gw = create_test_gateway(m.pg_client, m._encrypt_password, name="step3-gw-1")
 
-    resp = api_client.post("/api/kw/execute", json=_base_execute_body(gw["id"]), headers=admin_headers)
+    resp = post_kw(api_client, admin_headers, **_base_execute_body(gw["id"]))
     assert resp.status_code == 200, resp.text
     result = poll_task(api_client, admin_headers, resp.json()["task_id"])
 
@@ -103,13 +104,13 @@ def test_step3_create_tag_payload_and_group_dedup(api_client, admin_headers, mon
         assert _tb_status_of(m.pg_client, tag) == "done"
 
 
-# ── 8：409 視為成功、500 視為失敗 ──
+# ── 8：409 停止該台、500 視為失敗 ──
 
-def test_step3_409_treated_as_success_500_treated_as_failure(api_client, admin_headers, monkeypatch):
-    """8. Kepware 對某筆回 409（已存在）→ 視為成功、tb_status=done；
-    對某筆回 500 → 記為失敗、tb_status 維持 pending、summary.errors 含該筆。"""
-    _insert_pending_row(m.pg_client, "T_409", "PLC1.T409")
+def test_step3_500_continues_but_409_stops_gateway(api_client, admin_headers, monkeypatch):
+    """一般 500 記錄失敗後繼續，遇到 409 即停止此台，兩筆皆保留 pending。"""
     _insert_pending_row(m.pg_client, "T_500", "PLC1.T500")
+    _insert_pending_row(m.pg_client, "T_409", "PLC1.T409")
+    _insert_pending_row(m.pg_client, "NEXT", "PLC1.NEXT")
 
     state = FakeKepwareState()
     state.queue_create_tag_error("T_409", http_error(409))
@@ -117,16 +118,17 @@ def test_step3_409_treated_as_success_500_treated_as_failure(api_client, admin_h
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client(state))
     gw = create_test_gateway(m.pg_client, m._encrypt_password, name="step3-gw-2")
 
-    resp = api_client.post("/api/kw/execute", json=_base_execute_body(gw["id"]), headers=admin_headers)
+    resp = post_kw(api_client, admin_headers, **_base_execute_body(gw["id"]))
     assert resp.status_code == 200, resp.text
     result = poll_task(api_client, admin_headers, resp.json()["task_id"])
 
     summary = result["summary"]
-    assert summary["success"] == 1, summary
-    assert summary["fail"] == 1, summary
-    assert any(e["name"] == "T_500" for e in summary["errors"]), summary["errors"]
-
-    assert _tb_status_of(m.pg_client, "T_409") == "done", "409（已存在）應視為成功"
+    assert summary["success"] == 0 and summary["fail"] == 2
+    assert [e["name"] for e in summary["errors"]] == ["T_500", "T_409"]
+    assert summary["conflicts"][0]["remaining"] == 1
+    assert [c["tag_name"] for c in state.create_tag_calls] == ["T_500", "T_409"]
+    assert _tb_status_of(m.pg_client, "T_409") == "pending"
+    assert _tb_status_of(m.pg_client, "NEXT") == "pending"
     assert _tb_status_of(m.pg_client, "T_500") == "pending", "500 失敗不該把 tb_status 標成 done"
 
 
@@ -143,7 +145,7 @@ def test_step3_429_retry_then_success(api_client, admin_headers, monkeypatch):
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client(state))
     gw = create_test_gateway(m.pg_client, m._encrypt_password, name="step3-gw-3")
 
-    resp = api_client.post("/api/kw/execute", json=_base_execute_body(gw["id"]), headers=admin_headers)
+    resp = post_kw(api_client, admin_headers, **_base_execute_body(gw["id"]))
     assert resp.status_code == 200, resp.text
     # 429 重試會真的 sleep 1 秒（Retry-After），逾時保護拉長一些
     result = poll_task(api_client, admin_headers, resp.json()["task_id"], timeout=15.0)
@@ -169,7 +171,7 @@ def test_step3_login_failure_completes_task_and_releases_queue(api_client, admin
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client(state))
     gw = create_test_gateway(m.pg_client, m._encrypt_password, name="step3-gw-4")
 
-    resp = api_client.post("/api/kw/execute", json=_base_execute_body(gw["id"]), headers=admin_headers)
+    resp = post_kw(api_client, admin_headers, **_base_execute_body(gw["id"]))
     assert resp.status_code == 200, resp.text
     result = poll_task(api_client, admin_headers, resp.json()["task_id"])
 

@@ -18,7 +18,7 @@ import pytest
 
 import app.main as m
 from tests.exec_helpers import (
-    make_gateway, post_kw, row_id, seed_kw_row,
+    make_gateway, post_kw, preview_body, row_id, seed_kw_row,
 )
 from tests.fake_kepware import make_fake_kepware_client, wait_until
 
@@ -71,10 +71,10 @@ def _bind(namespace, client, **sleeps):
     namespace["time"] = SimpleNamespace(sleep=lambda s: real_sleep(min(s, 0.01)))
 
 
-def _body(**kw):
+def _body(api_client, headers, **kw):
     body = {"delay": 0, "batch_size": 50, "batch_pause": 0}
     body.update(kw)
-    return body
+    return preview_body(api_client, headers, "/api/kw/derive", body)
 
 
 def test_example_completes_a_normal_task(api_client, admin_headers, monkeypatch, make_state):
@@ -86,7 +86,7 @@ def test_example_completes_a_normal_task(api_client, admin_headers, monkeypatch,
     state = make_state()
     monkeypatch.setattr(m, "KepwareGatewayClient", make_fake_kepware_client(state))
 
-    summary = run_and_wait(f"{BASE}/api/kw/execute", _body(), admin_headers, poll_interval=0.01)
+    summary = run_and_wait(f"{BASE}/api/kw/execute", _body(api_client, admin_headers), admin_headers, poll_interval=0.01)
     assert (summary["success"], summary["fail"], summary["total"]) == (2, 0, 2)
     assert summary["cancelled"] is False and summary["gateways"][0]["name"] == "doc-gw"
 
@@ -113,7 +113,7 @@ def test_example_waits_in_queue_and_prints_notice(api_client, admin_headers, mon
                                    "第二個任務進入佇列"), gate.open()),
         daemon=True)
     opener.start()
-    summary = run_and_wait(f"{BASE}/api/kw/execute", _body(gateway_id=gw["id"], ids=[row_id("T2")]),
+    summary = run_and_wait(f"{BASE}/api/kw/execute", _body(api_client, admin_headers, gateway_id=gw["id"], ids=[row_id("T2")]),
                            admin_headers, poll_interval=0.01)
     opener.join(timeout=10)
     assert summary["success"] == 1 and summary["fail"] == 0, summary
@@ -130,7 +130,7 @@ def test_example_raises_on_422_without_retrying(api_client, admin_headers, monke
     seed_kw_row("T2", "CH1")
     before = len(m.task_manager.tasks)
     with pytest.raises(RuntimeError, match="批次超過安全鎖上限"):
-        run_and_wait(f"{BASE}/api/kw/execute", _body(), admin_headers, poll_interval=0.01)
+        run_and_wait(f"{BASE}/api/kw/execute", _body(api_client, admin_headers), admin_headers, poll_interval=0.01)
     assert len(m.task_manager.tasks) == before, "422 不重試、也不建立任務"
 
 
@@ -157,7 +157,7 @@ def test_example_gives_up_after_limited_429_retries(api_client, admin_headers, m
 
     ns["requests"].post = counting_post
     with pytest.raises(RuntimeError, match="佇列持續已滿"):
-        run_and_wait(f"{BASE}/api/kw/execute", _body(gateway_id=gw["id"], ids=[row_id("T2")]),
+        run_and_wait(f"{BASE}/api/kw/execute", _body(api_client, admin_headers, gateway_id=gw["id"], ids=[row_id("T2")]),
                      admin_headers, poll_interval=0.01, full_wait=0, max_full_retries=3)
     assert posts == [429, 429, 429, 429], "最多送 1 + max_full_retries 次，不是無上限重試"
 
