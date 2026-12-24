@@ -238,7 +238,7 @@ class KepwareGatewayClient:
         return self._listing(path, f"群組（{channel_name}/{device_name}/{parent_group or ''}）",
                              {"parent_group": parent_group} if parent_group else None)
 
-    def _group_paths(self, channel, device, parent=()):
+    def _group_entries(self, channel, device, parent):
         # Configuration API 每次只列直屬子群組。舊版字串、name 或 path 可能已是完整路徑。
         groups = self.list_tag_groups(channel, device, "/".join(parent))
         for group in groups:
@@ -248,13 +248,17 @@ class KepwareGatewayClient:
                 group_path = name.replace("/", ".")
                 if any(not part.strip() for part in group_path.split(".")):
                     raise StructureError(f"{channel}/{device} 群組路徑不完整")
-                yield ".".join((*parent, group_path))
+                yield (*parent, *group_path.split(".")), False
                 continue
             if len(parent) >= 16 or "." in name or "/" in name:
                 raise StructureError(f"{channel}/{device} 群組過深或名稱含路徑分隔符號，請核對 {name}")
-            path = (*parent, name)
+            yield (*parent, name), True
+
+    def _group_paths(self, channel, device, parent=()):
+        for path, recursive in self._group_entries(channel, device, parent):
             yield ".".join(path)
-            yield from self._group_paths(channel, device, path)
+            if recursive:
+                yield from self._group_paths(channel, device, path)
 
     def fetch_structure(self) -> dict:
         """完整讀取全部層級後才交給呼叫端替換快取。"""
@@ -297,28 +301,54 @@ class KepwareGatewayClient:
 
     def ensure_tag_groups(self, channel_name: str, device_name: str,
                           group_path: str) -> None:
-        """確保多層 tag group 路徑存在，不存在則逐層建立
-
-        group_path 格式: "2F.CHS" → 先建 2F，再建 CHS (parent=2F)
-        """
+        """依實際父層逐層檢查，只補缺少的群組，建立後必須回查確認。"""
         if not group_path:
             return
-        parts = group_path.split(".")
-        for i, part in enumerate(parts):
-            parent = ".".join(parts[:i]) if i > 0 else None
+        parts = tuple(group_path.split("."))
+        if (len(parts) > 16 or "/" in group_path
+                or any(not name or name.strip() != name for name in parts)):
+            raise StructureError("群組路徑無效，請以句點分隔各層名稱")
+
+        # 同次檢查沿用舊版扁平清單已明示的路徑，不能把其他父層的同名群組當成目標。
+        known = set()
+
+        def read_children(parent):
+            for path, _ in self._group_entries(channel_name, device_name, parent):
+                for depth in range(len(parent) + 1, len(path) + 1):
+                    known.add(path[:depth])
+
+        for i, name in enumerate(parts):
+            parent, path = parts[:i], parts[:i+1]
+            label = f"第 {i+3} 層群組 {'/'.join(path)}"
             try:
-                self.create_tag_group(channel_name, device_name, part,
-                                      parent_group=parent)
-                log.info(f"[KepwareGW] 建立 tag group: {channel_name}/{device_name}/{'.'.join(parts[:i+1])}")
-            except requests.HTTPError as e:
-                if e.response is not None and e.response.status_code == 409:
+                if path not in known:
+                    read_children(parent)
+                if path in known:
                     continue
-                if _wrapped_conflict(e, "新增 Tag 群組失敗"):
-                    groups = self.list_tag_groups(channel_name, device_name,
-                                                  _gateway_group(parent) if parent else None)
-                    if any(_structure_name(g, "群組", group=True) == part for g in groups):
-                        continue
-                raise
+                try:
+                    self.create_tag_group(channel_name, device_name, name,
+                                          parent_group=".".join(parent) or None)
+                except requests.HTTPError as exc:
+                    # 查詢後可能有其他人同時建立，只有回查存在才可繼續。
+                    if not ((exc.response is not None and exc.response.status_code == 409)
+                            or _wrapped_conflict(exc, "新增 Tag 群組失敗")):
+                        raise
+                    read_children(parent)
+                    if path not in known:
+                        raise
+                else:
+                    read_children(parent)
+                    if path not in known:
+                        raise StructureError("建立後回查未找到指定群組")
+            except StructureError as exc:
+                raise StructureError(f"{label}：{exc}") from exc
+            except requests.HTTPError as exc:
+                # 保留 HTTP 回應供既有的 429 重試判斷，任務紀錄不帶出回應內容。
+                status = exc.response.status_code if exc.response is not None else "?"
+                raise requests.HTTPError(f"{label} 建立失敗（HTTP {status}）",
+                                         response=exc.response) from exc
+            except (requests.RequestException, ValueError, RuntimeError) as exc:
+                raise StructureError(f"{label} 建立失敗，請檢查連線及 Gateway 稽核紀錄") from exc
 
     # ── Tag CRUD ──
 

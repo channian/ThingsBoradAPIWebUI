@@ -758,6 +758,26 @@ class PGClient:
         groups = sum(len(g) for devs in structure.values() for g in devs.values())
         return {"channels": channels, "devices": devices, "groups": groups}
 
+    def cache_confirmed_groups(self, gateway_id: int, groups: list) -> None:
+        """只補已同步裝置下的群組，保留完整同步時間與自動路由的 Channel 清單。"""
+        rows = set()
+        for channel, device, group in groups:
+            parts = group.split(".")
+            for depth in range(1, len(parts) + 1):
+                rows.add((gateway_id, channel, device, ".".join(parts[:depth])))
+        if not rows:
+            return
+        with self._get_conn() as conn:
+            with conn.cursor() as cur:
+                psycopg2.extras.execute_values(cur, """
+                    INSERT INTO kepware_structure (gateway_id, channel, device, tag_group, synced_at)
+                    SELECT g.gateway_id, g.channel, g.device, g.tag_group, d.synced_at
+                    FROM (VALUES %s) AS g(gateway_id, channel, device, tag_group)
+                    JOIN kepware_structure d USING (gateway_id, channel, device)
+                    WHERE d.tag_group IS NULL
+                    ON CONFLICT (gateway_id, channel, device, tag_group) DO NOTHING
+                """, sorted(rows))
+
     def get_structure(self, gateway_id: int) -> dict:
         """取得指定 Gateway 的結構快取，回傳 { channel: { device: [group_paths] } }"""
         with self._get_conn() as conn:

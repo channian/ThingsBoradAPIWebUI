@@ -954,7 +954,10 @@ curl -X POST http://localhost:9000/api/pg/staging/kw-override \
 
 1. **輪到時重新檢查**：`tb_status` 已不是 `pending` 的列（被排在前面的任務處理過）直接略過、不呼叫 Kepware，計入 `skip`；全部略過的任務連登入都不做。
 2. 登入失敗＝這台待處理的列**全數記為失敗**（`fail`），`errors` 帶登入失敗原因。
-3. 預建所有不重複的 tag group → 逐筆建 tag；Kepware 回 409（已存在）視為成功；429 依 `Retry-After` 退避重試。
+3. 相同 Channel、Device 與完整群組路徑只檢查一次。逐層讀取實際群組，僅建立缺少的層級，建立成功或遇群組衝突時都須回查確認。例如 `6F.HVAC` 已有 `6F` 時，僅建立 `parent_group=6F` 下的 `HVAC`。不自動建立 Channel 或 Device。
+   - 群組無法確認時，該路徑各列計入 `fail`，`summary.errors` 記錄原因，不送出 Tag，保留 `tb_status=pending`。其餘路徑繼續。
+   - 已確認的群組補入該台已同步的 Device 快取，保留上次完整同步時間。手動憑證模式不更新快取。
+   - 逐筆建立 Tag 時沿用既有的 Tag 409 判定與 429 退避重試。
 4. **取消**：每筆之間檢查取消要求，停下時已成功的列照常寫回 `tb_status = done`。
 5. **`not_applied` 警告（只記錄）**：建 tag 成功（HTTP 200）但回應的 `data.not_applied` 非空時，該列**仍算成功**、`tb_status = done`，
    並在 `summary.details` 多一筆 `kind: "not_applied"`、`step: "create"` 的警告（欄位見上方「Step 3 / Step 5 的 `details`：未套用屬性警告」）。

@@ -166,7 +166,7 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 
 | 畫面標記 | 條件 | 執行時行為 |
 |---------|------|-----------|
-| **✓** | channel + device + group 都存在 | 直接建 tag |
+| **✓** | channel + device + group 都存在 | 執行時再確認群組後建 tag |
 | **+G** | channel+device 存在、group 不存在 | **執行時自動建立 group** |
 | **▲** | channel 或 device 不存在 | **不會自動建立**，須先在 Kepware 手動建好，否則建 tag 失敗 |
 
@@ -177,8 +177,8 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 **背景階段**（每台 Gateway 各一條執行緒，輪到自己那台時才開始；排隊的任務用**送出當下的推導快照**，不重新推導）：
 0. **輪到時重新檢查** `tb_status`：已不是 `pending` 的列（被排在前面的任務處理過）略過、不呼叫 Kepware（計入 skip）
 1. 登入 Gateway（失敗 → 這台待處理的列全數標記失敗並結束）
-2. **預建所有不重複 tag group**：收集 unique `(channel, device, group)` → `ensure_tag_groups`（`kw_gw_client.py:165`）路徑 `2F.CHS` 拆 `.` 逐層建（`parent_group` 為前綴），**409 視為已存在**。此迴圈**亦套用 delay 節流 + 429 退避**
-3. 逐筆 `create_tag`（`kw_gw_client.py:188`）→ `POST /api/config/tags`
+2. **確認每條群組路徑**。依 `(channel, device, group)` 去重，`ensure_tag_groups` 直接查詢 Gateway。以 `6F.HVAC` 為例，先確認根層的 `6F`，再用 `parent_group=6F` 查詢 `HVAC`。只建立缺少的群組，建立成功或遇 409 衝突都需回查。無法確認時，該路徑各列記為失敗並保留 `pending`，其餘路徑繼續。已確認的路徑補入該台已同步裝置的快取，沿用完整同步的時間。
+3. 無群組或已確認完整路徑的點位，逐筆 `create_tag` → `POST /api/config/tags`。
 
 | 結果 | 處理 |
 |------|------|

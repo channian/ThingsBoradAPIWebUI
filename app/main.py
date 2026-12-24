@@ -1681,6 +1681,8 @@ def _kw_execute_worker(view, part) -> dict:
         ch, dev, grp = item["channel_name"], item["device_name"], item["tag_groups"]
         if grp:
             unique_groups[(ch, dev, grp)] = True
+    group_errors = {}
+    confirmed_groups = []
     for (ch, dev, grp) in unique_groups:
         if view.cancelled:
             break
@@ -1688,9 +1690,20 @@ def _kw_execute_worker(view, part) -> dict:
             _kw_call_with_429_retry(
                 view, f"Tag group {ch}/{dev}/{grp}",
                 lambda ch=ch, dev=dev, grp=grp: client.ensure_tag_groups(ch, dev, grp))
-        except Exception as e:
-            view.push_log("warning", f"Tag group 建立失敗 {ch}/{dev}/{grp}: {e}")
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, (StructureError, requests.HTTPError)) else "請檢查 Gateway 稽核紀錄"
+            reason = f"群組未確認 {ch}/{dev}/{grp}：{detail}，未送出建點"
+            group_errors[ch, dev, grp] = reason
+            view.push_log("error", reason)
+        else:
+            confirmed_groups.append((ch, dev, grp))
         _pace(view, delay)
+
+    if part.gateway_id is not None and confirmed_groups:
+        try:
+            pg_client.cache_confirmed_groups(part.gateway_id, confirmed_groups)
+        except Exception:
+            view.push_log("warning", "群組已確認，但快取更新失敗，請重新同步結構")
 
     success_ids = []
     failed = []
@@ -1704,6 +1717,12 @@ def _kw_execute_worker(view, part) -> dict:
                 view.push_log("warning", f"已取消，尚有 {cancelled_remaining} 筆未處理")
                 break
             tag = item["tag_name"]
+            reason = group_errors.get((item["channel_name"], item["device_name"], item["tag_groups"]))
+            if reason:
+                failed.append({"name": tag, "reason": reason})
+                view.add_result(tag, "fail", reason)
+                view.push_progress(skipped + idx, total, success_count, len(failed), skipped)
+                continue
             try:
                 created = _kw_call_with_429_retry(
                     view, f"Tag {tag}",

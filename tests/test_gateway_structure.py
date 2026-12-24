@@ -6,7 +6,8 @@ import requests
 
 from app import main
 from app.kw_gw_client import KepwareGatewayClient, StructureError, is_missing_tag
-from tests.exec_helpers import make_gateway
+from tests.exec_helpers import make_gateway, post_kw, seed_kw_row, status_of
+from tests.fake_kepware import poll_task
 
 CH = "K61P1WWWT"
 DEV = "WWWT"
@@ -84,16 +85,25 @@ def test_sync_failure_preserves_entire_cache(api_client, admin_headers, gateway)
 
 def test_wire_format_is_slash_only_for_group_fields(monkeypatch):
     sent = []
+    children = {None: ["B1F"], "B1F": [DEV], "B1F/WWWT": []}
 
     def send(self, method, url, **kwargs):
-        sent.append((method, url, kwargs.get("params") or kwargs.get("json")))
+        sent.append((method.upper(), url, kwargs.get("params") or kwargs.get("json")))
+        if url.endswith("/tag_groups"):
+            if method == "GET":
+                return listing(*children[(kwargs["params"] or {}).get("parent_group")])
+            payload = kwargs["json"]
+            children[payload["parent_group"]].append(payload["name"])
         return reply({"success": True, "data": {"common.ALLTYPES_NAME": TAG}})
 
     monkeypatch.setattr(requests.sessions.Session, "request", send)
     gw = KepwareGatewayClient("https://test.invalid")
     gw.token = "test"
     gw.ensure_tag_groups(CH, DEV, "B1F.WWWT.SUB")
-    assert sent[-1][2]["parent_group"] == "B1F/WWWT"
+    assert [(m, body.get("parent_group") if body else None) for m, _, body in sent] == [
+        ("GET", None), ("GET", "B1F"), ("GET", "B1F/WWWT"),
+        ("POST", "B1F/WWWT"), ("GET", "B1F/WWWT"),
+    ]
     group = "B1F.WWWT"
     gw.create_tag(CH, DEV, TAG, address="ns=2;s=A.B", tag_group=group)
     assert sent[-1][2]["tag"]["address"] == "ns=2;s=A.B"
@@ -158,3 +168,139 @@ def test_failed_write_envelope_blocks_success(monkeypatch, gateway):
         gw.create_tag(CH, DEV, TAG, tag_group="B1F.WWWT")
     with pytest.raises(RuntimeError):
         gw.set_tag_scaling({"tag_name": TAG, "scaling_type": 1})
+
+
+def test_create_two_missing_groups_and_recheck_each_parent(gateway, monkeypatch):
+    gw, data = gateway
+    data[GROUPS, None] = listing()
+    data[GROUPS, "6F"] = listing()
+    posts = []
+
+    def post(url, json, **kwargs):
+        parent = json.get("parent_group")
+        posts.append((parent, json["name"]))
+        data[GROUPS, parent] = listing(json["name"])
+        return reply({"success": True})
+
+    monkeypatch.setattr(requests, "post", post)
+    gw.ensure_tag_groups(CH, DEV, "6F.HVAC")
+    assert posts == [(None, "6F"), ("6F", "HVAC")]
+    gw.ensure_tag_groups(CH, DEV, "6F.HVAC")
+    assert len(posts) == 2
+
+
+@pytest.mark.parametrize("status", [200, 409, 500])
+@pytest.mark.parametrize("visible", [True, False])
+def test_fourth_level_requires_readback(gateway, monkeypatch, status, visible):
+    gw, data = gateway
+    data[GROUPS, None] = listing("6F", "HVAC")  # 根層同名不能取代 6F 下的 HVAC
+    data[GROUPS, "6F"] = listing()
+    posts = []
+
+    def post(url, json, **kwargs):
+        posts.append(json)
+        if visible:
+            data[GROUPS, "6F"] = listing("HVAC")
+        return reply({"success": True} if status == 200 else
+                     {"detail": "新增 Tag 群組失敗: HTTP 409 - private"}, status)
+
+    monkeypatch.setattr(requests, "post", post)
+    if visible:
+        gw.ensure_tag_groups(CH, DEV, "6F.HVAC")
+    else:
+        with pytest.raises((StructureError, requests.HTTPError), match="第 4 層群組 6F/HVAC") as err:
+            gw.ensure_tag_groups(CH, DEV, "6F.HVAC")
+        assert "private" not in str(err.value)
+    assert posts == [dict(channel_name=CH, device_name=DEV, name="HVAC", parent_group="6F")]
+
+
+def test_existing_flat_group_list_needs_no_post(gateway, monkeypatch):
+    gw, data = gateway
+    data[GROUPS, None] = reply([{"path": "6F.HVAC"}])
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: pytest.fail("不應重建群組"))
+    gw.ensure_tag_groups(CH, DEV, "6F.HVAC")
+
+
+@pytest.mark.parametrize("path", ["6F..HVAC", ".HVAC", "6F.", "6F/HVAC"])
+def test_invalid_group_rejected_before_writing(gateway, monkeypatch, path):
+    gw, _ = gateway
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: pytest.fail("不應寫入"))
+    with pytest.raises(StructureError):
+        gw.ensure_tag_groups(CH, DEV, path)
+
+
+def test_step3_k88_group_failure_isolated_and_retryable(api_client, admin_headers, monkeypatch):
+    """真實 worker 與 HTTP 用戶端，僅替換 Gateway 傳輸。重試應只送先前失敗的路徑。"""
+    gid = make_gateway(structure={"K88HVAC": {"HVAC": ["6F", "7F"]}, "OTHER": {}})["id"]
+    synced = main.pg_client.get_structure_synced_at(gid)
+    for tag, floor in [("T1", "6F"), ("T2", "6F"), ("T3", "7F")]:
+        seed_kw_row(tag, site="K88", system_code="HVAC", scada_node_name="K88HVAC",
+                    device_profile=f"K88HVAC-HVAC-{floor}-HVAC")
+
+    groups = {None: ["6F", "7F"], "6F": [], "7F": []}
+    created = []
+    posts = []
+    fail = True
+
+    def send(self, method, url, **kwargs):
+        if url.endswith("/auth/login"):
+            return reply({"access_token": "test"})
+        if method == "GET":
+            assert url.endswith("/channels/K88HVAC/devices/HVAC/tag_groups")
+            return listing(*groups[(kwargs["params"] or {}).get("parent_group")])
+        body = kwargs["json"]
+        assert method.upper() == "POST"
+        if url.endswith("/tag_groups"):
+            parent = body["parent_group"]
+            posts.append((parent, body["name"]))
+            if fail and parent == "6F":
+                return reply({"detail": "private error"}, 400)
+            groups[parent].append(body["name"])
+        else:
+            assert url.endswith("/tags")
+            created.append((body["tag"]["name"], body["tag_group"]))
+        return reply({"success": True})
+
+    monkeypatch.setattr(requests.Session, "request", send)
+
+    def run():
+        resp = post_kw(api_client, admin_headers, gateway_id=gid)
+        assert resp.status_code == 200, resp.text
+        return poll_task(api_client, admin_headers, resp.json()["task_id"])["summary"]
+
+    first = run()
+    assert (first["success"], first["fail"]) == (1, 2)
+    assert {err["name"] for err in first["errors"]} == {"T1", "T2"}
+    assert all("第 4 層" in err["reason"] and "HTTP 400" in err["reason"] for err in first["errors"])
+    assert "private error" not in str(first)
+    assert sorted(posts) == [("6F", "HVAC"), ("7F", "HVAC")]
+    assert created == [("T3", "7F/HVAC")]
+    assert [status_of(tag) for tag in ("T1", "T2", "T3")] == ["pending", "pending", "done"]
+    assert main.pg_client.get_structure(gid)["K88HVAC"]["HVAC"] == ["6F", "7F", "7F.HVAC"]
+
+    fail = False
+    retry = run()
+    assert (retry["total"], retry["success"], retry["fail"]) == (2, 2, 0)
+    assert sorted(created[1:]) == [("T1", "6F/HVAC"), ("T2", "6F/HVAC")]
+    assert main.pg_client.get_structure(gid) == {"K88HVAC": {"HVAC": ["6F", "6F.HVAC", "7F", "7F.HVAC"]}, "OTHER": {}}
+    assert main.pg_client.get_structure_synced_at(gid) == synced
+
+
+def test_failed_parent_lookup_does_not_create_any_group(gateway, monkeypatch):
+    gw, data = gateway
+    data[GROUPS, None] = reply({"detail": "private error"}, 403)
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: pytest.fail("查詢失敗時不應寫入"))
+    with pytest.raises(StructureError, match="第 3 層.*HTTP 403") as err:
+        gw.ensure_tag_groups(CH, DEV, "6F.HVAC")
+    assert "private" not in str(err.value)
+
+
+def test_group_cache_preserves_routing_and_other_gateways(api_client):
+    old = {CH: {DEV: ["B1F"]}}
+    a = make_gateway(structure=old)["id"]
+    b = make_gateway("GW-B", "http://gw-b.test:1", structure=old)["id"]
+    confirmed = [(CH, DEV, "6F.HVAC"), ("NEW", DEV, "6F"), (CH, "OTHER", "6F")]
+    main.pg_client.cache_confirmed_groups(a, confirmed)
+    main.pg_client.cache_confirmed_groups(a, confirmed)
+    assert main.pg_client.get_structure(a) == {CH: {DEV: ["6F", "6F.HVAC", "B1F"]}}
+    assert main.pg_client.get_structure(b) == old
