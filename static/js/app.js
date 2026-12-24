@@ -157,7 +157,7 @@ createApp({
             Object.assign(dbQuery, { conditions: [{ field: 'tagname', op: 'contains', value: '' }], logic: 'AND', page: 0, totalPages: 0, total: 0, loading: false, exporting: false, results: [], sqlPreview: '' })
             Object.assign(ioMapping, { fileA: null, fileB: null, executing: false, mappingId: null, result: null, data: [], columns: [] })
             historyList.value = []
-            userList.value = []; actLogs.value = []
+            userList.value = []; resetActivityLogs()
             Object.keys(refData).forEach(k => delete refData[k]); activeRefTable.value = null
             chat.messages = []; chat.open = false
             importStep.value = 0; activeTab.value = 'import'
@@ -1503,19 +1503,63 @@ createApp({
         }
 
         // ── Settings: Activity Logs ──
-        const actLogs = ref([])
+        const logActions = {
+            gateway_error: '作業失敗', gateway_warning: '未套用警告', execute_tb: '建點摘要',
+            kw_group: '新增群組', kw_tags: '建點成功清單', execute_scale: 'Scale 摘要',
+            collector_reload: 'Reload', execute_pg: '正式表寫入', delete_result: '下架結果',
+            datatype_result: '型態作業結果', cancel_task: '取消任務', staging_import: '匯入暫存表',
+        }
+        function newLogQuery() {
+            return { action: '', keyword: '', username: '', page: 1, size: 25, total: 0,
+                loading: false, queried: false, error: '', rows: [] }
+        }
+        const actLogs = reactive(newLogQuery())
+        let logRequest = 0
 
-        async function loadActivityLogs(action = null) {
+        function resetActivityLogs() {
+            logRequest++
+            Object.assign(actLogs, newLogQuery())
+        }
+
+        async function loadActivityLogs(page = 1) {
+            if (auth.role !== 'admin' || !auth.token) return
+            const seq = ++logRequest
+            const q = actLogs
+            const filters = { action: q.action || null, username: q.username.trim() || null,
+                keyword: q.keyword.trim() || null }
+            Object.assign(q, { loading: true, error: '', rows: [], total: 0, queried: true, page })
             try {
                 const resp = await fetch('/api/admin/logs/query', {
                     method: 'POST', headers: _headers(),
-                    body: JSON.stringify({ page: 1, page_size: 50, action }),
+                    body: JSON.stringify({ page, page_size: q.size, ...filters }),
                 })
-                if (resp.ok) {
-                    const data = await resp.json()
-                    actLogs.value = data.rows || []
-                }
-            } catch (e) { console.error('載入日誌失敗:', e) }
+                if (!resp.ok) throw new Error('查詢日誌失敗（HTTP ' + resp.status + '）')
+                const data = await resp.json()
+                if (seq === logRequest) Object.assign(q, { rows: data.rows, total: data.total })
+            } catch (e) {
+                if (seq === logRequest) q.error = e.message || '查詢日誌失敗'
+            } finally {
+                if (seq === logRequest) q.loading = false
+            }
+        }
+
+        function invalidateLogQuery() {
+            logRequest++
+            Object.assign(actLogs, { loading: false, queried: false, error: '', rows: [] })
+        }
+
+        function filterLogs(action = '') {
+            actLogs.action = action
+            loadActivityLogs()
+        }
+
+        function openTaskLogs(taskId) {
+            if (auth.role !== 'admin') return
+            resetActivityLogs()
+            actLogs.keyword = 'task=' + taskId
+            activeTab.value = 'settings'
+            loadActivityLogs()
+            nextTick(() => document.getElementById('activity-log')?.scrollIntoView({ block: 'start' }))
         }
 
         // ── Password Change ──
@@ -1601,6 +1645,7 @@ createApp({
         }
 
         // 切到設定頁時重新載入對應表，「尚未對應」清單才會反映剛改過的參照表
+        watch(activeTab, (tab) => { if (tab === 'history' && auth.token) loadHistory() })
         watch(activeTab, (tab) => { if (tab === 'settings' && auth.token) { loadRoutes(); loadJobs() } })
 
         if (auth.token) _initAfterLogin()
@@ -1630,7 +1675,7 @@ createApp({
             queuePanel, TASK_TYPE_LABELS, openQueuePanel, closeQueuePanel, loadQueue, queueStateText, cancelQueuedTask,
             routeMap, routeValueInput, loadRoutes, saveRoute, deleteRoute, pickRoute,
             userList, showUserCreate, newUser, loadUsers, createUser, resetUserPw, deleteUser,
-            actLogs, loadActivityLogs,
+            actLogs, logActions, loadActivityLogs, resetActivityLogs, invalidateLogQuery, filterLogs, openTaskLogs,
             showPwDialog, pwForm, changePassword,
             chatBodyRef, chat, chatSend,
             formatTime, statusKind,

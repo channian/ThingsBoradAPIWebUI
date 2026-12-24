@@ -136,6 +136,10 @@ def test_blocked_rows_are_not_sent_and_stay_pending(api_client, admin_headers, m
     assert (summary["total"], summary["success"], summary["fail"], summary["blocked"]) == (3, 1, 2, 2)
     blocked = {e["name"]: e for e in summary["errors"] if e.get("gateway") is None}
     assert set(blocked) == {"X1", "C1"}
+    logs = m.pg_client.get_activity_logs(action="gateway_error", keyword=resp.json()["task_id"])
+    assert logs["total"] == 2
+    assert all("路由失敗" in row["detail"] for row in logs["rows"])
+    assert "Tag=X1" in str(logs) and "Tag=C1" in str(logs)
     assert "CHX" in blocked["X1"]["reason"]
     assert "GW-A" in blocked["C1"]["reason"] and "GW-B" in blocked["C1"]["reason"], "reason 應為 Gateway 名稱而非 id"
     assert result["progress"]["total"] == 3 and result["progress"]["fail"] == 2

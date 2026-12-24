@@ -161,6 +161,7 @@ class KepwareGatewayClient:
     def __init__(self, base_url: str, verify=None, proxies=None):
         self.base_url = base_url.rstrip("/")
         self.token = None
+        self.created_groups = []  # 每台任務獨立，用於追蹤已回查成功的各層，即使後續子層失敗
         self.verify = _resolve_verify() if verify is None else verify
         self.proxies = _resolve_proxies() if proxies is None else proxies
 
@@ -301,7 +302,7 @@ class KepwareGatewayClient:
 
     def ensure_tag_groups(self, channel_name: str, device_name: str,
                           group_path: str) -> None:
-        """依實際父層逐層檢查，只補缺少的群組，建立後必須回查確認。"""
+        """逐層檢查，只新增並記錄回查確認的群組。"""
         if not group_path:
             return
         parts = tuple(group_path.split("."))
@@ -340,6 +341,7 @@ class KepwareGatewayClient:
                     read_children(parent)
                     if path not in known:
                         raise StructureError("建立後回查未找到指定群組")
+                    self.created_groups.append(".".join((channel_name, device_name, *path)))
             except StructureError as exc:
                 raise StructureError(f"{label}：{exc}") from exc
             except requests.HTTPError as exc:

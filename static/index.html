@@ -327,7 +327,7 @@
                         <task-panel :task="kwDerive.task" label="建點" :can-cancel="canOperate"
                             @cancel="cancelTask(kwDerive)" @queue="openQueuePanel"
                             @resume="resumeTask(kwDerive, () => deriveKw(true))"
-                            @history="activeTab = 'history'; loadHistory()"></task-panel>
+                            @history="activeTab = 'history'"></task-panel>
                         <!-- 路由摘要 -->
                         <div v-if="kwDerive.data.length" class="vsum" style="margin-bottom:10px">
                             <span v-for="g in kwRoute.gateways" :key="g.id" class="vs-chip" :class="g.skip ? 'vs-muted' : 'vs-add'">
@@ -559,7 +559,7 @@
                         <task-panel :task="scaleDerive.task" label="Scale 設定" :can-cancel="canOperate"
                             @cancel="cancelTask(scaleDerive)" @queue="openQueuePanel"
                             @resume="resumeTask(scaleDerive, () => deriveScale(true))"
-                            @history="activeTab = 'history'; loadHistory()"></task-panel>
+                            @history="activeTab = 'history'"></task-panel>
                         <div v-if="scaleDerive.notBuiltCount > 0"
                              style="margin-bottom:12px;padding:10px;border-radius:8px;background:var(--warn-soft);color:var(--ink-1);font-size:13px">
                             ⚠️ 本批有 {{ scaleDerive.notBuiltCount }} 筆尚未在 Kepware 建點（建點狀態非 done）。Scale 為更新操作，
@@ -740,7 +740,7 @@
                     <task-panel :task="delState.task" :label="delState.resultDry ? '預演' : '刪除'" :can-cancel="canOperate"
                         @cancel="cancelTask(delState)" @queue="openQueuePanel"
                         @resume="resumeTask(delState, null)"
-                        @history="activeTab = 'history'; loadHistory()"></task-panel>
+                        @history="activeTab = 'history'"></task-panel>
                     <div v-if="delState.task.summary?.cancelled || delState.task.summary?.fail" class="banner warn">
                         已提交的刪除無法自動還原。請排除問題後用原檔重新預演，系統會接續未完成的步驟。
                     </div>
@@ -1014,7 +1014,7 @@
                     </div>
                     <div class="tbl-wrap">
                         <table>
-                            <thead><tr><th>Task ID</th><th>類型</th><th>檔案</th><th>總數</th><th>成功</th><th>失敗</th><th>開始時間</th></tr></thead>
+                            <thead><tr><th>Task ID</th><th>類型</th><th>檔案</th><th>總數</th><th>成功</th><th>失敗</th><th>開始時間</th><th v-if="auth.role === 'admin'">診斷</th></tr></thead>
                             <tbody>
                                 <tr v-for="h in historyList" :key="h.task_id">
                                     <td class="td-mono">{{ h.task_id }}</td>
@@ -1024,6 +1024,9 @@
                                     <td style="color:var(--ok)">{{ h.success }}</td>
                                     <td style="color:var(--err)">{{ h.fail }}</td>
                                     <td style="font-size:12px;font-family:var(--font-mono)">{{ formatTime(h.started_at) }}</td>
+                                    <td v-if="auth.role === 'admin'">
+                                        <button class="btn btn-outline btn-sm" @click="openTaskLogs(h.task_id)">任務日誌</button>
+                                    </td>
                                 </tr>
                             </tbody>
                         </table>
@@ -1251,29 +1254,49 @@
                 </div>
 
                 <!-- Activity Log -->
-                <div v-if="auth.role === 'admin'" class="kis-card">
-                    <div class="kis-card-head"><div class="kis-card-title">
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5L10.5 10"/></svg>
-                        操作日誌
+                <div v-if="auth.role === 'admin'" id="activity-log" class="kis-card" style="scroll-margin-top:90px">
+                    <div class="kis-card-head">
+                        <div class="kis-card-title">操作日誌</div>
+                        <div style="display:flex;gap:8px;flex-wrap:wrap">
+                            <button class="btn btn-outline btn-sm" @click="filterLogs('gateway_error')">只看作業失敗</button>
+                            <button class="btn btn-outline btn-sm" @click="filterLogs('collector_reload')">只看 Reload</button>
+                            <button class="btn btn-outline btn-sm" @click="resetActivityLogs(); loadActivityLogs()">載入全部</button>
+                        </div>
                     </div>
-                    <div style="display:flex;gap:8px">
-                        <button class="btn btn-outline btn-sm" @click="loadActivityLogs('collector_reload')">只看 Reload</button>
-                        <button class="btn btn-outline btn-sm" @click="loadActivityLogs()">載入全部</button>
-                    </div>
-                    </div>
-                    <div v-if="actLogs.length" class="tbl-wrap">
-                        <table>
-                            <thead><tr><th>時間</th><th>使用者</th><th>動作</th><th>詳情</th></tr></thead>
-                            <tbody>
-                                <tr v-for="l in actLogs" :key="l.id">
-                                    <td style="font-size:12px;font-family:var(--font-mono)">{{ formatTime(l.created_at) }}</td>
-                                    <td>{{ l.username }}</td>
-                                    <td><span class="pill pill-muted">{{ l.action }}</span></td>
-                                    <td style="font-size:12px;max-width:480px;white-space:normal;overflow-wrap:anywhere">{{ l.detail || '—' }}</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
+                    <form class="filter-bar" @submit.prevent="loadActivityLogs()" @input="invalidateLogQuery">
+                        <select class="select" aria-label="操作類型" v-model="actLogs.action" @change="loadActivityLogs()">
+                            <option value="">全部操作</option>
+                            <option v-for="(label, key) in logActions" :value="key" :key="key">{{ label }}</option>
+                        </select>
+                        <input class="input" aria-label="日誌使用者" v-model="actLogs.username" placeholder="使用者帳號" style="width:150px">
+                        <input class="input" aria-label="搜尋日誌詳情" v-model="actLogs.keyword" maxlength="256"
+                               placeholder="任務 ID、Gateway、Tag 或 HTTP 狀態碼" style="flex:1;min-width:230px">
+                        <button class="btn btn-primary" type="submit" :disabled="actLogs.loading">查詢</button>
+                    </form>
+                    <div aria-live="polite" class="task-note" v-if="actLogs.loading">查詢中…</div>
+                    <div role="alert" class="task-note" v-else-if="actLogs.error">{{ actLogs.error }}</div>
+                    <div class="task-note" v-else-if="!actLogs.queried">可從「歷史」選擇任務日誌，或輸入條件後查詢。</div>
+                    <div class="task-note" v-else-if="!actLogs.rows.length">查無符合的紀錄。舊任務或已清理的日誌可能沒有明細。</div>
+                    <template v-else>
+                        <div class="tbl-wrap">
+                            <table>
+                                <thead><tr><th>時間</th><th>使用者</th><th>動作</th><th>詳情</th></tr></thead>
+                                <tbody>
+                                    <tr v-for="l in actLogs.rows" :key="l.id">
+                                        <td class="td-mono">{{ formatTime(l.created_at) }}</td>
+                                        <td>{{ l.username }}</td>
+                                        <td><span class="pill" :class="l.action === 'gateway_error' ? 'pill-err' : l.action === 'gateway_warning' ? 'pill-warn' : 'pill-muted'">{{ logActions[l.action] || l.action }}</span></td>
+                                        <td style="font-size:12px;min-width:290px;max-width:620px;white-space:normal;overflow-wrap:anywhere">{{ l.detail || '—' }}</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="pager">
+                            <button class="btn btn-outline btn-sm" @click="loadActivityLogs(actLogs.page - 1)" :disabled="actLogs.page <= 1">上一頁</button>
+                            <span class="info">第 {{ actLogs.page }} / {{ Math.ceil(actLogs.total / actLogs.size) }} 頁 · 共 {{ actLogs.total }} 筆</span>
+                            <button class="btn btn-outline btn-sm" @click="loadActivityLogs(actLogs.page + 1)" :disabled="actLogs.page * actLogs.size >= actLogs.total">下一頁</button>
+                        </div>
+                    </template>
                 </div>
             </div>
         </main>

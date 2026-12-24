@@ -36,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from app.task_manager import TaskManager, _smart_get
-from app import tag_delete
+from app import gateway_audit, tag_delete
 from app.tag_delete import DeleteError
 from app.config_manager import ConfigManager
 from app.pg_client import PGClient
@@ -814,8 +814,9 @@ async def admin_delete_user(user_id: int,
 # ── API: 操作日誌 ────────────────────────────────────
 
 class LogQueryRequest(BaseModel):
-    page: int = 1
-    page_size: int = 50
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=50, ge=1)
+    keyword: Optional[str] = Field(default=None, max_length=256)
     username: Optional[str] = None
     action: Optional[str] = None
 
@@ -827,7 +828,7 @@ async def admin_query_logs(req: LogQueryRequest,
     try:
         return pg_client.get_activity_logs(
             page=req.page, page_size=req.page_size,
-            username=req.username, action=req.action,
+            username=req.username, action=req.action, keyword=req.keyword,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"查詢日誌失敗: {e}")
@@ -1565,13 +1566,18 @@ def _dispatch_gateway_job(task_type: str, csv_filename: str, params: dict, plan:
             raise
 
     try:
-        run_job(task, parts, worker, gateway_queue, blocked=plan.blocked)
+        def logged_worker(view, part):
+            return gateway_audit.run_logged(pg_client, task_type, worker, view, part)
+
+        run_job(task, parts, logged_worker, gateway_queue, blocked=plan.blocked)
     except BaseException:
         for key in keys:
             gateway_queue.release(key, task.id)
         task_manager.tasks.pop(task.id, None)
         raise
 
+    if plan.blocked:
+        gateway_audit.record_blocked(pg_client, task, plan.blocked)
     resp = {
         "task_id": task.id,
         "queued": any(n > 0 for n in ahead.values()),
@@ -1699,6 +1705,9 @@ def _kw_execute_worker(view, part) -> dict:
             confirmed_groups.append((ch, dev, grp))
         _pace(view, delay)
 
+    new_groups = getattr(client, "created_groups", [])
+    for path in new_groups:
+        view.push_log("info", f"新增並確認群組 {path}")
     if part.gateway_id is not None and confirmed_groups:
         try:
             pg_client.cache_confirmed_groups(part.gateway_id, confirmed_groups)
@@ -1764,16 +1773,11 @@ def _kw_execute_worker(view, part) -> dict:
         if success_ids:
             pg_client.update_staging_status(success_ids, "tb_status", "done")
 
-    try:
-        pg_client.add_activity_log(
-            params["username"], "execute_tb",
-            f"Kepware 建點（{part.name}）成功 {len(success_ids)} 筆，失敗 {len(failed)} 筆",
-            params["ip"])
-    except Exception as e:
-        log.warning(f"[activity_log] 寫入失敗: {e}")
-
     summary = {"total": total, "success": len(success_ids), "fail": len(failed), "skip": skipped,
                "errors": failed, "cancelled_remaining": cancelled_remaining}
+    # 僅供這台 Gateway 的日誌彙整，gateway_jobs 不會將內部欄位傳給前端。
+    summary["_created_ids"] = success_ids
+    summary["_new_groups"] = new_groups
     if warnings:                 # 只有非空才放進摘要（gateway_jobs 會補上 gateway 欄位）
         summary["details"] = warnings
     return summary
@@ -1895,14 +1899,6 @@ def _scale_worker(view, part) -> dict:
             pg_client.update_staging_status(success_ids, "scale_status", "done")
         if skip_ids:
             pg_client.update_staging_status(skip_ids, "scale_status", "skip")
-
-    try:
-        pg_client.add_activity_log(
-            params["username"], "execute_scale",
-            f"Scale 設定（{part.name}）成功 {len(success_ids)} 筆，失敗 {len(failed)} 筆",
-            params["ip"])
-    except Exception as e:
-        log.warning(f"[activity_log] 寫入失敗: {e}")
 
     summary = {"total": total, "success": len(success_ids), "fail": len(failed),
                "skip": prior_skipped + skipped_count, "errors": failed,

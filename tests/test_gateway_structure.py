@@ -273,6 +273,12 @@ def test_step3_k88_group_failure_isolated_and_retryable(api_client, admin_header
     assert {err["name"] for err in first["errors"]} == {"T1", "T2"}
     assert all("第 4 層" in err["reason"] and "HTTP 400" in err["reason"] for err in first["errors"])
     assert "private error" not in str(first)
+    errors = main.pg_client.get_activity_logs(action="gateway_error")["rows"]
+    assert len(errors) == 2
+    assert all("K88HVAC.HVAC.6F.HVAC" in e["detail"] and "第 4 層" in e["detail"]
+               and "HTTP 400" in e["detail"] and "private" not in e["detail"] for e in errors)
+    changes = main.pg_client.get_activity_logs(action="kw_group")["rows"]
+    assert len(changes) == 1 and "7F.HVAC" in changes[0]["detail"]
     assert sorted(posts) == [("6F", "HVAC"), ("7F", "HVAC")]
     assert created == [("T3", "7F/HVAC")]
     assert [status_of(tag) for tag in ("T1", "T2", "T3")] == ["pending", "pending", "done"]
@@ -284,6 +290,8 @@ def test_step3_k88_group_failure_isolated_and_retryable(api_client, admin_header
     assert sorted(created[1:]) == [("T1", "6F/HVAC"), ("T2", "6F/HVAC")]
     assert main.pg_client.get_structure(gid) == {"K88HVAC": {"HVAC": ["6F", "6F.HVAC", "7F", "7F.HVAC"]}, "OTHER": {}}
     assert main.pg_client.get_structure_synced_at(gid) == synced
+    changes = main.pg_client.get_activity_logs(action="kw_group")["rows"]
+    assert len(changes) == 2 and "K88HVAC.HVAC.6F.HVAC" in changes[0]["detail"]
 
 
 def test_failed_parent_lookup_does_not_create_any_group(gateway, monkeypatch):

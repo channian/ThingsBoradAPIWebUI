@@ -917,8 +917,15 @@ class PGClient:
                     VALUES (%s, %s, %s, %s)
                 """, (username, action, detail, ip_addr))
 
+    def add_activity_logs(self, username: str, entries: list, ip_addr: str = ""):
+        """同台任務一次提交摘要與診斷，不記錄請求參數。"""
+        with self._get_conn() as conn, conn.cursor() as cur:
+            psycopg2.extras.execute_values(cur, """
+                INSERT INTO activity_log (username, action, detail, ip_addr) VALUES %s
+            """, [(username, action, detail, ip_addr) for action, detail in entries])
+
     def get_activity_logs(self, page: int = 1, page_size: int = 50,
-                          username: str = None, action: str = None) -> dict:
+                          username: str = None, action: str = None, keyword: str = None) -> dict:
         """查詢操作日誌（分頁）"""
         with self._get_conn() as conn:
             with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
@@ -930,6 +937,10 @@ class PGClient:
                 if action:
                     where_parts.append("action = %s")
                     params.append(action)
+                if keyword and keyword.strip():
+                    # 以字面搜尋，點位常有底線，不把它當作 LIKE 萬用字元。
+                    where_parts.append("strpos(lower(detail), lower(%s)) > 0")
+                    params.append(keyword.strip())
                 where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
 
                 cur.execute(f"SELECT COUNT(*) FROM activity_log {where_sql}", params)
@@ -939,7 +950,7 @@ class PGClient:
                 cur.execute(f"""
                     SELECT id, username, action, detail, ip_addr, created_at
                     FROM activity_log {where_sql}
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT %s OFFSET %s
                 """, params + [page_size, offset])
                 rows = [dict(r) for r in cur.fetchall()]

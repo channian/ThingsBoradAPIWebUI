@@ -1565,14 +1565,16 @@ wait_task "$TASK_ID"
   "page": 1,
   "page_size": 50,
   "username": null,
-  "action": null
+  "action": null,
+  "keyword": "task=abc12345"
 }
 ```
 
 | 欄位 | 型別 | 說明 |
 |------|------|------|
 | page | int | 頁碼（1-based） |
-| page_size | int | 每頁筆數 |
+| page_size | int | 每頁筆數，至少 1 筆 |
+| keyword | string? | 詳情包含指定文字，最多 256 字，不分大小寫。底線與百分比依字面搜尋，可搭配使用者與操作類型。 |
 | username | string? | 篩選特定使用者 |
 | action | string? | 篩選特定操作（見下表） |
 
@@ -1584,26 +1586,35 @@ wait_task "$TASK_ID"
 | create_user | 新增帳號 |
 | update_user | 更新帳號 |
 | staging_import | 匯入暫存表 |
-| execute_tb | TB 建點 |
+| execute_tb | 每台 Gateway 建點摘要，含任務 ID、成功、失敗、略過、未執行筆數及耗時 |
+| kw_tags | 建點成功或已存在的 Tag，依路徑每 25 個合併一列 |
+| kw_group | 本次新增且回查確認的群組 |
+| gateway_error | 背景作業失敗，含部分路由未送出、群組層級及可辨識的 HTTP 狀態碼 |
+| gateway_warning | 建點或 Scale 屬性未套用警告 |
+| delete_result | 下架預演或正式下架的執行摘要 |
+| datatype_result | 型態檢查或校正摘要 |
+| collector_reload | Collector Reload 診斷 |
 | execute_pg | PG 寫入 |
 | execute_scale | Scale 設定 |
 | cleanup_logs | 手動清理日誌 |
+
+任務日誌沿用 `activity_log` 清理政策。每台實際開始執行的 Gateway 作業結束時批次寫入，耗時不含等候佇列。手動指定 Gateway 不保存網址。尚未受理的請求（例如整批無法路由而回 400）沒有任務 ID，請看當次 API 回應。日誌寫入失敗不重送作業。
 
 **Response 200**
 
 ```json
 {
-  "data": [
+  "rows": [
     {
       "id": 1001,
       "username": "admin",
       "action": "execute_tb",
-      "detail": "TB 建點成功 240 筆，失敗 5 筆",
+      "detail": "task=abc12345 Gateway=GW-A (ID=1) 建點 共 245 筆，成功 240，失敗 5，略過 0，未執行 0，耗時=310000ms",
       "ip_addr": "192.168.1.100",
       "created_at": "2026-05-02T10:35:00"
     }
   ],
-  "total": 500,
+  "total": 1,
   "page": 1,
   "page_size": 50
 }

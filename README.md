@@ -6,6 +6,12 @@
 
 下載 [互動式 HTML 手冊](docs/USER_MANUAL.html) 後用瀏覽器離線開啟。按 Ctrl K 可搜尋操作步驟或錯誤代碼。手冊包含可切換流程的架構圖，也可單獨查看[完整架構圖](docs/ARCHITECTURE.svg)。更新方式請見[手冊維護與 Skill](docs/guide/README.md)。
 
+## 建點與操作日誌
+
+第 3 步執行前先確認這次要送出的待建點數量與 Gateway。Channel 與 Device 由現場建立。若 Groups 為 `6F.HVAC`，系統會逐層查詢，只補缺少的群組，回查確認後才建 Tag。無法確認的路徑保留待建狀態，其他路徑照常執行。
+
+管理員可從「歷史 → 任務日誌」查看該次作業，或至「設定 → 操作日誌」搜尋 Tag、Gateway、任務 ID 或 HTTP 狀態碼。若只看到「新增群組」而沒有點位成功紀錄，請再核對「只看作業失敗」。群組已存在時不會有新增紀錄。日誌沿用既有 `activity_log` 與 `LOG_CLEANUP_DAYS` 設定。
+
 ## Collector 重載
 
 WebUI 預設使用 `COLLECTOR_USE_PROXY=false`，所有 Job 直接連線。原本依賴代理的部署，升級前請設為 `true`，沿用環境 Proxy 與 `NO_PROXY`，再重新啟動 WebUI。此設定獨立於 `KW_GW_USE_PROXY`。
