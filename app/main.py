@@ -36,11 +36,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from app.task_manager import TaskManager, _smart_get
-from app import gateway_audit, import_preview, tag_delete
+from app import gateway_audit, import_preview, pg_sync, reload_queue, tag_delete
 from app.tag_delete import DeleteError
 from app.config_manager import ConfigManager
 from app.pg_client import PGClient
-from app.collector_jobs import JobSettings, ReloadRequest, RouteRequest, resolve_targets, send_reload
+from app.collector_jobs import JobSettings, ReloadRequest, RouteRequest, send_reload
 from psycopg2.errors import UniqueViolation
 from app.kw_gw_client import (
     KepwareGatewayClient, StructureError, is_missing_tag, is_tag_conflict, tag_matches, not_applied_keys, not_applied_message,
@@ -601,7 +601,7 @@ class CollectorFields(BaseModel):
 
 
 class ExecutePgRequest(PreviewExecution):
-    routes_token: Optional[str] = Field(default=None, description="啟用 Collector 時必填，依最終表名取得")
+    routes_token: Optional[str] = Field(default=None, description="啟用 Collector 時必填，使用本次 Step 4 推導回傳的 routes_token")
     collector: Optional[dict[int, CollectorFields]] = None
 
 
@@ -2905,15 +2905,8 @@ async def pg_derive_pg(req: DeriveRequest,
             pg_status=req.pg_status,
         )
         rows = import_preview.select_rows(staging["data"], req.ids)
-        results = pg_client.derive_pg_fields(rows)
         enabled = bool(os.getenv("COLLECTOR_DB_DATABASE", "").strip())
-        jobs = pg_client.get_collector_jobs() if enabled and results else []
-        routes = resolve_targets(pg_client, (r["target_table"] for r in results), jobs) if enabled else {}
-        return {"data": results, "total": len(results),
-                "preview_token": import_preview.sign(user, "pg", enabled, results),
-                "routes_token": import_preview.routes_token(user, routes, jobs),
-                "collector_enabled": enabled, "collector_routes": routes,
-                "unmapped_count": sum(r["target_source"] != "mapping" for r in results)}
+        return pg_sync.preview(pg_client, user, rows, enabled)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"推導失敗: {e}")
 
@@ -2978,105 +2971,12 @@ async def pg_execute_pg(req: ExecutePgRequest, request: Request,
         if req.collector is not None:
             import_preview.require_current(set(req.ids) == set(req.collector))
 
-        derived = pg_client.derive_pg_fields(rows)
-        collector_db = os.getenv("COLLECTOR_DB_DATABASE", "").strip()
-        import_preview.check_ids(req.ids, derived)
-        import_preview.check(req.preview_token, import_preview.sign(user, "pg", bool(collector_db), derived))
-        import_preview.require_current(bool(collector_db) or req.collector is None)
-        if collector_db:
-            for d in derived:
-                if req.collector is not None:
-                    fields = req.collector[d["id"]]
-                    d["scan_group"] = fields.scan_group
-                    d["unit"] = fields.unit.strip()
-                    d["target_table"] = fields.target_table.strip()
-                elif d["target_source"] != "mapping":
-                    raise HTTPException(422, f"{d['tagname']} 查無目標表對照，請先確認 Collector 目標表")
-                if not d["target_table"]:
-                    raise HTTPException(422, f"{d['tagname']} 缺少 Collector 目標表")
-                if d["scan_group"] not in ("low_freq", "high_freq"):
-                    raise HTTPException(422, f"{d['tagname']} 的訂閱群組須為 low_freq 或 high_freq")
-
-            jobs = pg_client.get_collector_jobs()
-            routes = resolve_targets(pg_client, (d["target_table"] for d in derived), jobs)
-            import_preview.check(req.routes_token, import_preview.routes_token(user, routes, jobs))
-
-        # 2. 寫入正式表
-        pending = tag_delete.pending_names(pg_client, [r["tagname"] for r in derived])
-        if pending:
-            raise HTTPException(409, f"{pending[0]} 等 {len(pending)} 筆下架未完成，請先完成刪除")
-        result = pg_client.import_formal(derived)
-        log.info(f"[executePG] import_formal 結果: {result}")
-
-        # 3. 寫入 Collector DB tags 表
-        collector_result = None
-        if collector_db:
-            collector_rows = []
-            error_tagnames_formal = {e["tagname"] for e in result.get("errors", [])}
-            for d in derived:
-                if d["tagname"] in error_tagnames_formal:
-                    continue
-                collector_rows.append({
-                    "tagname": d["tagname"],
-                    "tag_address": d.get("tag_address", ""),
-                    "scan_group": d["scan_group"],
-                    "unit": d["unit"],
-                    "description": d.get("description", ""),
-                    "enable": True,
-                    "target_table": d["target_table"],
-                })
-            if collector_rows:
-                try:
-                    collector_result = pg_client.import_collector_tags(collector_rows)
-                    log.info(f"[executePG] Collector 寫入結果: {collector_result}")
-                except Exception as ce:
-                    log.error(f"[executePG] Collector 寫入失敗，回滾本地正式表: {ce}", exc_info=True)
-                    # 回滾：只刪除本次「新插入」的 tagname，避免誤刪原本就存在、只是被更新的資料
-                    collector_names = {r["tagname"] for r in collector_rows}
-                    rollback_names = [t for t in result.get("new_tagnames", []) if t in collector_names]
-                    try:
-                        pg_client.delete_formal_by_tagnames(rollback_names)
-                        log.info(f"[executePG] 已回滾 {len(rollback_names)} 筆新插入的正式表資料"
-                                 f"（{len(collector_names) - len(rollback_names)} 筆為既有資料，保留不刪）")
-                    except Exception as re:
-                        log.error(f"[executePG] 回滾失敗: {re}")
-                    raise HTTPException(
-                        status_code=500,
-                        detail=f"Collector DB 寫入失敗（已回滾本次新增的正式表資料）: {ce}"
-                    )
-        else:
-            log.info("[executePG] 未設定 COLLECTOR_DB_DATABASE，跳過 Collector 寫入")
-
-        # 4. 更新成功的暫存資料狀態（排除有錯誤的 tagname）
-        error_tagnames = {e["tagname"] for e in result.get("errors", [])}
-        if collector_result:
-            error_tagnames |= {e["tagname"] for e in collector_result.get("errors", [])}
-        # 注意：derive_pg_fields 會跳過 tag_name 空白的列，此時 rows 與 derived 長度不一致，
-        # 用 zip(rows, derived) 會造成錯位配對，故改用 derived 每筆自帶的 id
-        success_ids = [d["id"] for d in derived if d["tagname"] not in error_tagnames]
-        if success_ids:
-            pg_client.update_staging_status(success_ids, "pg_status", "done")
-            log.info(f"[executePG] 更新 {len(success_ids)} 筆狀態為 done")
-
-        _log_activity(request, user, "execute_pg", f"PG 寫入成功 {result['inserted']} 筆")
-        resp = {
-            **result,
-            "message": f"成功寫入 {result['inserted']} 筆至正式表"
-        }
-        if collector_result:
-            # 只統計兩個資料庫都寫入成功的最終表名，包含手動調整的值。
-            resp["collector_targets"] = dict(Counter(
-                d["target_table"] for d in derived if d["tagname"] not in error_tagnames
-            ))
-            resp["collector_inserted"] = collector_result["inserted"]
-            resp["collector_errors"] = collector_result["errors"]
-            resp["message"] += f"，Collector {collector_result['inserted']} 筆"
-            if collector_result["errors"]:
-                resp["message"] += (
-                    f"（Collector 失敗 {len(collector_result['errors'])} 筆，"
-                    "該批 pg_status 維持 pending，修正後可重新執行）"
-                )
-        return resp
+        enabled = bool(os.getenv("COLLECTOR_DB_DATABASE", "").strip())
+        plan = pg_sync.preview(pg_client, user, rows, enabled)
+        pg_sync.validate(pg_client, req, plan)
+        result = pg_sync.write(pg_client, plan)
+        _log_activity(request, user, "execute_pg", result["message"])
+        return result
     except HTTPException:
         raise
     except Exception as e:
@@ -3197,8 +3097,11 @@ def _save_collector_job(req, job_id, request, user):
     if token and not os.getenv("KW_ENCRYPT_KEY", "").strip():
         raise HTTPException(400, "請先設定 KW_ENCRYPT_KEY，才能安全儲存 Job Token")
     try:
+        fields = req.model_dump(exclude={"token"})
+        if "db_type" not in req.model_fields_set:
+            fields.pop("db_type", None)
         saved = pg_client.save_collector_job(
-            job_id, req.model_dump(exclude={"token"}), _encrypt_password(token) if token else None
+            job_id, fields, _encrypt_password(token) if token else None
         )
     except UniqueViolation as exc:
         if exc.diag.constraint_name == "collector_job_active_primary":
@@ -3237,9 +3140,9 @@ def collector_routes(req: RouteRequest, user: dict = Depends(require_role("admin
     jobs = pg_client.get_collector_jobs()
     legacy = not jobs and all(os.getenv(k, "").strip() for k in
                               ("COLLECTOR_RELOAD_URL", "COLLECTOR_RELOAD_TOKEN"))
-    routes = resolve_targets(pg_client, req.targets, jobs)
-    return {"jobs": jobs, "routes": routes, "legacy_available": legacy,
-            "routes_token": import_preview.routes_token(user, routes, jobs)}
+    plan, _ = reload_queue.plan(pg_client, user, jobs, req.targets)
+    return {"jobs": jobs, **plan, "legacy_available": legacy,
+            "routes_token": import_preview.routes_token(user, plan["routes"], jobs)}
 
 
 @app.post("/api/collector/reload")
@@ -3271,10 +3174,12 @@ def collector_reload(request: Request, req: Optional[ReloadRequest] = None,
             _log_activity(request, user, "collector_reload", f"{label} Token 解密失敗")
             raise HTTPException(400, "Job Token 無法解密，請確認 KW_ENCRYPT_KEY 並重新輸入 Token")
 
+    pending = reload_queue.confirm(pg_client, user, req)
     result = _logged_reload(url, token, label, user["sub"], request.client.host if request.client else "")
     if not result["success"]:
         # 上游 401 不可觸發 WebUI 全域 401 登出。
         return JSONResponse(status_code=502, content={**result, "detail": result["message"]})
+    reload_queue.complete(pg_client, pending)
     return result
 
 

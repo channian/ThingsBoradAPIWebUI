@@ -144,15 +144,13 @@ createApp({
             Object.assign(imp, { fileName: null, totalRows: 0, headers: [], preview: [], importing: false, result: null, uploadId: null })
             Object.assign(staging, { data: [], total: 0, page: 0, totalPages: 0, filterTb: '', filterPg: '', filterScale: '', clearing: false, deleting: false, selectedIds: [] })
             Object.assign(kwDerive, { data: [], loading: false, executing: false, savingOverrides: false, task: _newTask(), previewToken: '', derivedGw: undefined, derivedVer: 0 })
-            Object.assign(pgDerive, { data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '', previewToken: '', routesToken: '' })
+            Object.assign(pgDerive, newPgPreview())
             refForm.key = refForm.value = ''
             Object.assign(scaleDerive, { data: [], loading: false, executing: false, task: _newTask(), notBuiltCount: 0, previewToken: '', derivedGw: undefined, derivedVer: 0 })
             Object.assign(collectorState, { testing: false, status: null, message: '' })
-            jobsRequest++; previewRequest++; clearTimeout(previewTimer)
-            Object.assign(jobs, { list: [], targets: {}, routes: {}, results: {}, lastTest: null, selected: [],
-                loading: false, error: '', running: null, legacy: false })
+            jobsRequest++; previewRequest++
+            Object.assign(jobs, newJobsState())
             jobForm.value = null
-            pgDerive.routes = {}; pgDerive.checking = false
             Object.assign(pgConn, { testing: false, status: '', statusText: '未連線' })
             Object.assign(delState, { fileName: null, totalRows: 0, uploadId: null, page: 0, executing: false, task: _newTask(), resultDry: true })
             Object.assign(dbQuery, { conditions: [{ field: 'tagname', op: 'contains', value: '' }], logic: 'AND', page: 0, totalPages: 0, total: 0, loading: false, exporting: false, results: [], sqlPreview: '' })
@@ -828,12 +826,61 @@ createApp({
         }
 
         // Step 4: PG Derive + Execute
-        const pgDerive = reactive({ data: [], loading: false, executing: false, result: null, collector: false, batchGroup: '', previewToken: '', routesToken: '' })
+        function newPgPreview() {
+            return { data: [], groups: [], previous: {}, pendingOnly: false, loading: false, executing: false,
+                result: null, collector: false, batchGroup: '', previewToken: '', routesToken: '' }
+        }
+        const pgDerive = reactive(newPgPreview())
         const scanGroups = ['high_freq', 'low_freq']
-        const pgUnmapped = computed(() => pgDerive.collector
-            ? pgDerive.data.filter(r => r.target_source !== 'mapping').length : 0)
-        const pgInvalid = computed(() => pgDerive.collector && pgDerive.data.some(r =>
-            !r.target_table.trim() || !scanGroups.includes(r.scan_group) || !r.tag_address))
+        const pgStatusText = status => ({ pending: '待寫入', done: '已寫入', failed: '寫入失敗', skip: '略過' })[status] || '—'
+        const dbLabel = type => ({ postgresql: 'PostgreSQL', oracle: 'Oracle', auto: '自動判斷' })[type] || '—'
+
+        // 同一組只有一個選擇。表格、逐點明細和送出內容都從這裡取值。
+        const pgByKey = computed(() => {
+            const checks = new Map(), chosen = new Map()
+            for (const group of pgDerive.groups) {
+                const option = group.options.find(o => o.target_table === group.selected)
+                let reason = group.warning || (!group.tabname && '缺少 TagSystem 表名')
+                if (!reason && pgDerive.collector) {
+                    if (!group.options.length) reason = '查無可用的 Collector 對照'
+                    else if (!option) reason = '請選擇 Collector 目標表'
+                    else if (!option.endpoint_id || !option.job_id) reason = '缺少 Endpoint 或 Primary Job'
+                }
+                const check = { group, option, reason, moved: 0 }
+                checks.set(group.key, check)
+                if (!pgDerive.collector || reason) continue
+                // Profile 表名可能有或沒有 Schema，同一底表不可選成兩個不同的目的地。
+                const base = group.tabname.toLowerCase().split('.').pop()
+                const first = chosen.get(base)
+                if (!first) chosen.set(base, check)
+                else if (routeKey(first.option.target_table) !== routeKey(option.target_table)) {
+                    first.reason = check.reason = '同一表名只能選擇一個轉拋目的地'
+                }
+            }
+            if (pgDerive.collector) {
+                for (const row of pgDerive.data) {
+                    const check = checks.get(row.mapping_key)
+                    if (!check || check.reason) continue
+                    const previous = routeKey(row.previous_target || '')
+                    if (previous && previous !== routeKey(check.option.target_table)) {
+                        check.moved++
+                        const old = pgDerive.previous[previous]
+                        if (!old?.job_id || old.warning) check.reason = `${row.previous_target} 無法確認原 Job，請先核對再移轉`
+                    }
+                    if (!scanGroups.includes(row.scan_group) || !row.tag_address) {
+                        check.reason = `${row.tagname} 訂閱群組或 Job 地址有誤`
+                    }
+                }
+            }
+            return checks
+        })
+        const pgChecks = computed(() => Array.from(pgByKey.value.values()))
+        const pgPending = computed(() => pgChecks.value.filter(c => c.reason))
+        const pgRows = computed(() => pgDerive.pendingOnly ? pgPending.value : pgChecks.value)
+        const pgMissing = computed(() => pgDerive.data.some(r => !pgByKey.value.has(r.mapping_key)))
+        const pgInvalid = computed(() => pgMissing.value || pgPending.value.length > 0)
+        const pgOption = row => pgByKey.value.get(row.mapping_key)?.option
+
         function applyScanGroup() {
             if (!scanGroups.includes(pgDerive.batchGroup)) return
             for (const r of pgDerive.data) r.scan_group = pgDerive.batchGroup
@@ -842,12 +889,13 @@ createApp({
 
         async function derivePg(keepResult = false) {
             const seq = ++previewRequest
-            clearTimeout(previewTimer)
-            pgDerive.checking = false
             pgDerive.loading = true
             if (keepResult !== true) pgDerive.result = null
             pgDerive.previewToken = pgDerive.routesToken = ''
             pgDerive.data = []
+            pgDerive.groups = []
+            pgDerive.previous = {}
+            pgDerive.pendingOnly = false
             pgDerive.batchGroup = ''
             try {
                 const resp = await fetch('/api/pg/derive/pg', {
@@ -859,25 +907,40 @@ createApp({
                 if (seq !== previewRequest) return
                 pgDerive.previewToken = data.preview_token || ''
                 pgDerive.routesToken = data.routes_token || ''
-                pgDerive.routes = data.collector_routes || {}
+                pgDerive.groups = data.mapping_groups || []
+                pgDerive.previous = data.previous_routes || {}
                 pgDerive.collector = data.collector_enabled
-                pgDerive.data = (data.data || []).map(r => ({ ...r, initialTarget: r.target_table }))
-            } catch (e) { alert('PG 推導失敗: ' + e.message) }
+                pgDerive.data = data.data || []
+            } catch (e) { if (seq === previewRequest) alert('PG 推導失敗：' + e.message) }
             finally { if (seq === previewRequest) pgDerive.loading = false }
         }
 
         const pgStale = computed(() => !pgDerive.previewToken || (pgDerive.collector && !pgDerive.routesToken))
 
+        const pgBlocked = computed(() => pgStale.value || jobs.running !== null || !pgDerive.data.length
+            || pgInvalid.value || pgDerive.executing || pgDerive.loading)
+
         async function executePg() {
-            if (pgStale.value || pgDerive.checking || jobs.running !== null || !pgDerive.data.length || pgInvalid.value || pgDerive.executing || pgDerive.loading) return
-            const warning = pgUnmapped.value ? `有 ${pgUnmapped.value} 筆缺少目標表對照，請確認已核對表內的建議或手動填入值。\n` : ''
-            const routeWarning = pgUnrouted.value ? `有 ${pgUnrouted.value} 筆查無唯一啟用的 Job，寫入後不會自動勾選 Reload。\n` : ''
-            if (!confirm(`${warning}${routeWarning}確定要將 ${pgDerive.data.length} 筆資料寫入 PG 正式表${pgDerive.collector ? '及 Collector' : ''}？`)) return
+            if (pgBlocked.value) return
+            const tables = pgChecks.value
+            const scope = pgDerive.collector ? 'TagSystem 及 Collector' : 'TagSystem（Collector 未啟用）'
+            const reused = pgDerive.data.filter(r => r.formal_status === 'done').length
+            const moved = tables.reduce((sum, t) => sum + t.moved, 0)
+            const transfer = moved ? `\n${moved} 筆會移轉目標表。若 Job 變更，原 Job 和新 Job 都須重載。` : ''
+            const resume = reused && pgDerive.collector ? `\n其中 ${reused} 筆已寫入 TagSystem，只續作 Collector。` : ''
+            const summary = tables.slice(0, 10).map(({ group, option }) => {
+                const name = `${group.tabname}（${group.count} 點）`
+                return pgDerive.collector
+                    ? `${name} → ${option.target_table} · ${dbLabel(option.db_type)} · ${option.endpoint_id} / ${option.job_name}`
+                    : name
+            })
+            if (tables.length > 10) summary.push(`其餘 ${tables.length - 10} 組請查看完整核對清單。`)
+            if (!confirm(`確定將整批 ${pgDerive.data.length} 筆（${tables.length} 組）寫入 ${scope}？${resume}${transfer}\n\n${summary.join('\n')}`)) return
             const body = { ids: pgDerive.data.map(r => r.id), preview_token: pgDerive.previewToken }
             if (pgDerive.collector) {
                 body.routes_token = pgDerive.routesToken
                 body.collector = Object.fromEntries(pgDerive.data.map(r => [r.id, {
-                    scan_group: r.scan_group, unit: r.unit, target_table: r.target_table.trim(),
+                    scan_group: r.scan_group, unit: r.unit, target_table: pgOption(r).target_table,
                 }]))
             }
             const epoch = _taskEpoch
@@ -886,7 +949,6 @@ createApp({
                 const resp = await fetch('/api/pg/execute/pg', {
                     method: 'POST', headers: _headers(), body: JSON.stringify(body),
                 })
-                if (resp.status === 409 && epoch === _taskEpoch) pgDerive.previewToken = ''
                 if (!resp.ok) throw new Error(await _respDetail(resp))
                 const result = await resp.json()
                 if (epoch !== _taskEpoch) return
@@ -895,8 +957,13 @@ createApp({
                 jobs.results = {}; jobs.selected = []
                 if (importStep.value === 5) await loadJobs()
                 await derivePg(true)
-            } catch (e) { if (epoch === _taskEpoch) pgDerive.result = { failed: true, message: e.message } }
-            finally { if (epoch === _taskEpoch) pgDerive.executing = false }
+            } catch (e) {
+                if (epoch === _taskEpoch) {
+                    // 寫入失敗或回應中斷時可能已有部分成功，須重新確認可續作的點位。
+                    pgDerive.previewToken = ''
+                    pgDerive.result = { failed: true, message: e.message }
+                }
+            } finally { if (epoch === _taskEpoch) pgDerive.executing = false }
         }
 
         // Step 5: Scale
@@ -942,15 +1009,15 @@ createApp({
             } finally { collectorState.testing = false }
         }
 
-        const jobs = reactive({ list: [], targets: {}, routes: {}, results: {}, lastTest: null, selected: [],
-            loading: false, error: '', running: null, legacy: false })
+        function newJobsState() {
+            return { list: [], targets: {}, routes: {}, results: {}, lastTest: null, selected: [],
+                loading: false, error: '', running: null, legacy: false,
+                shared: false, pendingWarnings: [], pendingVersions: {} }
+        }
+        const jobs = reactive(newJobsState())
         const jobForm = ref(null)
-        let jobsRequest = 0, previewRequest = 0, previewTimer
+        let jobsRequest = 0, previewRequest = 0
         const routeKey = target => target.trim().toLowerCase()
-        const jobRoute = r => pgDerive.routes?.[routeKey(r.target_table)]
-        const pgUnrouted = computed(() => pgDerive.collector
-            ? pgDerive.data.filter(r => r.target_table.trim() && !jobRoute(r)?.job_id).length : 0)
-
         async function lookupJobs(targets) {
             const resp = await fetch('/api/collector/routes', {
                 method: 'POST', headers: _headers(), body: JSON.stringify({ targets }),
@@ -959,27 +1026,8 @@ createApp({
             return resp.json()
         }
 
-        function refreshPreviewJobs() {
-            const seq = ++previewRequest
-            clearTimeout(previewTimer)
-            pgDerive.routesToken = ''
-            pgDerive.checking = true
-            previewTimer = setTimeout(async () => {
-                try {
-                    const names = [...new Set(pgDerive.data.map(r => r.target_table.trim()).filter(Boolean))]
-                    const data = await lookupJobs(names)
-                    if (seq === previewRequest) {
-                        pgDerive.routes = data.routes
-                        pgDerive.routesToken = data.routes_token || ''
-                    }
-                } catch (e) {
-                    if (seq === previewRequest) pgDerive.routes = {}
-                } finally { if (seq === previewRequest) pgDerive.checking = false }
-            }, 250)
-        }
-
         const reloadPlan = computed(() => {
-            const counts = new Map(), warnings = []
+            const counts = new Map(), warnings = [...jobs.pendingWarnings]
             for (const [name, n] of Object.entries(jobs.targets)) {
                 const route = jobs.routes[routeKey(name)]
                 if (route?.job_id) counts.set(route.job_id, (counts.get(route.job_id) || 0) + n)
@@ -1006,6 +1054,16 @@ createApp({
                 }
                 jobs.routes = data.routes
                 jobs.legacy = data.legacy_available
+                jobs.shared = data.pending_targets != null
+                jobs.pendingWarnings = data.pending_warnings || []
+                jobs.pendingVersions = data.pending_versions || {}
+                if (jobs.shared) {
+                    // 全系統的待辦包含前幾批與其他使用者。空集合也須覆蓋舊批次。
+                    jobs.targets = data.pending_targets
+                    for (const j of reloadPlan.value.rows) {
+                        if (j.count && jobs.results[j.id]?.success) delete jobs.results[j.id]
+                    }
+                }
                 jobs.selected = reloadPlan.value.rows.filter(j => j.count && !jobs.results[j.id]?.success).map(j => j.id)
             } catch (e) {
                 if (seq === jobsRequest) {
@@ -1017,7 +1075,7 @@ createApp({
 
         function editJob(job = {}) {
             jobForm.value = { id: job.id, job_name: job.job_name || '', endpoint_id: job.endpoint_id || '',
-                reload_url: job.reload_url || '', token: '', enabled: job.enabled ?? true,
+                db_type: job.db_type || 'auto', reload_url: job.reload_url || '', token: '', enabled: job.enabled ?? true,
                 description: job.description || '', role: job.role || 'primary', error: '', saving: false }
         }
 
@@ -1035,7 +1093,7 @@ createApp({
                 if (epoch !== _taskEpoch) return
                 jobForm.value = null
                 delete jobs.results[id]
-                if (pgDerive.collector && pgDerive.data.length) refreshPreviewJobs()
+                if (pgDerive.collector) pgDerive.routesToken = ''
                 await loadJobs()
             } catch (e) {
                 if (remove) alert('刪除失敗：' + e.message)
@@ -1047,10 +1105,13 @@ createApp({
             if (jobs.running !== null || jobs.loading || pgDerive.executing) return
             const rows = reloadPlan.value.rows.filter(j => single ? j.id === single.id : jobs.selected.includes(j.id))
             if (!rows.length || (test && (!single || !single.id || delState.executing))) return
-            const prompt = test ? '測試會實際重載這支 Job 的全部訂閱，確定執行？' : '確定 Reload 以下 Job？'
-            if (!confirm(prompt + '\n' + rows.map(j => j.job_name + '（' + j.endpoint_id + '）').join('\n'))) return
+            const prompt = test ? '測試會實際重載這支 Job 的全部訂閱，確定執行？'
+                : '重載會更新整支 Job 的全部訂閱，確定 Reload 以下 Job？'
+            if (!confirm(prompt + '\n' + rows.map(j => j.job_name + '（' + j.endpoint_id + '）'
+                + (jobs.shared && !test ? ` 待重載 ${j.count} 筆` : '')).join('\n'))) return
             if (test) jobs.lastTest = null
             const epoch = _taskEpoch
+            let refresh = false
             try {
                 for (const j of rows) {
                     if (epoch !== _taskEpoch) break
@@ -1060,7 +1121,10 @@ createApp({
                     try {
                         const resp = await fetch('/api/collector/reload', {
                             method: 'POST', headers: _headers(),
-                            body: j.id ? JSON.stringify({ job_id: j.id, revision: j.revision, source: test ? 'test' : 'manual' }) : undefined,
+                            body: j.id ? JSON.stringify({
+                                job_id: j.id, revision: j.revision, source: test ? 'test' : 'manual',
+                                pending_version: test ? undefined : jobs.pendingVersions[j.id],
+                            }) : undefined,
                         })
                         const data = await resp.json()
                         result = { ...data, success: resp.ok && data.success === true,
@@ -1074,10 +1138,14 @@ createApp({
                             time: new Date().toLocaleTimeString('zh-TW', { hour12: false }) }
                     } else {
                         jobs.results[j.id] = result
-                        if (result.success) jobs.selected = jobs.selected.filter(id => id !== j.id)
+                        if (result.success) {
+                            jobs.selected = jobs.selected.filter(id => id !== j.id)
+                            if (jobs.shared) refresh = true
+                        }
                     }
                 }
             } finally { if (epoch === _taskEpoch) jobs.running = null }
+            if (refresh && epoch === _taskEpoch) await loadJobs()
         }
         // ── Delete Tab ──
         let deleteUploadSeq = 0
@@ -1653,6 +1721,7 @@ createApp({
         function statusKind(status) {
             if (status === 'done') return 'ok'
             if (status === 'pending') return 'warn'
+            if (status === 'failed') return 'err'
             if (status === 'skip') return 'muted'
             return 'muted'
         }
@@ -1683,10 +1752,10 @@ createApp({
             kwDerive, KW_DATA_TYPES, KW_DATA_TYPE_UNVERIFIED_TIP, kwTypeUnverified, kwTypeKnown, deriveKw, executeKw, saveAllKwOverrides, rowStatus,
             validBatch, kwBusy, kwDirty, pgStale, kwRoute, kwStale, scaleRoute, scaleStale, routeBlocked, rowSkipped, routeBadge,
             cancelTask, resumeTask,
-            pgDerive, derivePg, executePg, pgUnmapped, pgInvalid, scanGroups, applyScanGroup,
+            pgDerive, derivePg, executePg, pgBlocked, pgRows, pgPending, pgMissing, pgOption, pgStatusText, dbLabel, scanGroups, applyScanGroup,
             scaleDerive, deriveScale, executeScale,
             collectorState, testCollector, reloadCollector, jobs, jobForm, loadJobs, editJob, changeJob,
-            reloadPlan, pgUnrouted, jobRoute, refreshPreviewJobs,
+            reloadPlan,
             delState, deleteRows, canDelete, handleDeleteFile, onDeleteDrop, executeDelete, downloadDeleteTemplate,
             QUERY_FIELDS, QUERY_OPS, dbQuery, addCondition, removeCondition, searchTags, exportTags,
             ioMapping, executeIoMapping, downloadIoMapping,

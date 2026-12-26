@@ -648,6 +648,8 @@ curl -X POST http://localhost:9000/api/pg/staging/import \
       "scaled_high": 100.0,
       "tb_status": "pending",
       "pg_status": "pending",
+      "formal_status": "pending",
+      "collector_status": "pending",
       "scale_status": "pending",
       "created_at": "2026-05-02T10:30:00"
     }
@@ -676,8 +678,8 @@ curl -X POST http://localhost:9000/api/pg/staging/import \
 
 | field 可選值 | 說明 |
 |-------------|------|
-| tb_status | ThingsBoard 建點狀態 |
-| pg_status | PG 正式表寫入狀態 |
+| tb_status | Kepware 建點狀態 |
+| pg_status | Step 4 整體狀態。手動修改不會同步寫入兩庫、重設 `formal_status` 或 `collector_status`，也不會清除 Reload 待辦 |
 | scale_status | Scale 設定狀態 |
 
 **status 可選值**: `pending` / `done` / `skip`
@@ -732,8 +734,8 @@ curl -X POST http://localhost:9000/api/pg/staging/import \
 
 1. 推導可用 `ids` 指定範圍。核對回傳的 `data` 後，執行時帶同一使用者取得的 `preview_token` 與完整的 `data[].id` 陣列。要縮小範圍，先用目標 ID 重新推導。空陣列不會執行任何點。
 2. Step 3、5 前後須使用相同的 Gateway 選擇及 Scale 的 `enabled_only`。手動連線模式推導時帶 `kw_gw_url`、`kw_gw_username`，到執行才加上 `kw_gw_password`。預覽後新增的列不送出。伺服器比對已選列的推導內容、路由與目的地後才排隊。排隊後仍沿用送出時的快照。
-3. Step 4 啟用 Collector 時另帶 `routes_token`。若修改目標表，先把整批最終表名送到 `POST /api/collector/routes` 的 `targets`，核對結果並使用新回傳的 `routes_token`，保留最初的 `preview_token`。可調整訂閱群組與單位。伺服器會在寫入前重新核對來源欄位、地址、Endpoint 及對應的 Primary 版本。
-4. 缺少憑證、異動或重啟使舊預覽失效時回 HTTP 409。停止送出並重新推導，請操作人員核對新內容。此回應與 Kepware 執行中發生的 Tag 衝突分開處理。批次大小 `batch_size` 必須是正整數，否則回 422。Step 6 與同步下架沿用原有介面。
+3. Step 4 啟用 Collector 時，`preview_token` 與 `routes_token` 必須取自同一次 `POST /api/pg/derive/pg`。選擇該次預覽中的目的地時保留這兩個值。`/api/collector/routes` 的回傳值無法替代 Step 4 的憑證。執行前核對原始推導、完整候選清單、Job 版本與先前的路由。
+4. 缺少憑證、異動或重啟使舊預覽失效時回 HTTP 409。停止送出並重新推導，請操作人員核對新內容。此回應與 Kepware 執行中發生的 Tag 衝突分開處理。批次大小 `batch_size` 必須是正整數，否則回 422。Step 6 結清待辦另用 `pending_version`。
 
 ### 步驟 2：推導 Kepware 建點欄位
 
@@ -1017,16 +1019,12 @@ preview_and_execute kw/derive kw/execute '{}'
 
 #### POST /api/pg/derive/pg
 
-從暫存表推導 PG 正式表（`tags`）所需欄位（預覽，不寫入）。  
-**需要 JWT（admin / operator）**
+admin、operator 登入後可預覽。以下以同一筆 K61 點位說明兩份設定的關係。TagSystem 正式表保留 Profile 原文及感測器地址。PG Job、Oracle Job 共用 Collector DB 的 `tags`，每個 Tag 只會有一筆訂閱。KIS 不直接寫入 Oracle 或歷史採集表。
 
-**Request Body**（結構同 `/api/kw/derive`，但用 `pg_status` 篩選而非 `tb_status`）
+**Request Body**
 
 ```json
-{
-  "ids": null,
-  "pg_status": "pending"
-}
+{"ids":[1],"pg_status":"pending"}
 ```
 
 **Response 200**
@@ -1034,124 +1032,119 @@ preview_and_execute kw/derive kw/execute '{}'
 ```json
 {
   "preview_token": "<本次推導憑證>",
-  "routes_token": "<本批目標表對應憑證>",
-  "data": [
-    {
-      "id": 1,
-      "tagname": "K8_2F_CHS_TAG001",
-      "description": "K8_2F_CHS TAG001",
-      "node_name": "K8CHS",
-      "driver_type": "OPC",
-      "address": "",
-      "tabname": "CIM_K8_CHS",
-      "zone": "A",
-      "bu": "CIM",
-      "site": "K8",
-      "floor": "2F",
-      "system": "CHS",
-      "owner": "",
-      "department": "Facilities",
-      "data_type": "float",
-      "scan_group": "high_freq",
-      "unit": "",
-      "profile_name": "K8CHS-CHS-2F-CHS",
-      "target_table": "A_K8_CHS",
-      "target_source": "suggestion",
-      "tag_address": "ns=2;s=K8CHS.CHS.2F.CHS.K8_2F_CHS_TAG001"
-    }
-  ],
+  "routes_token": "<本次推導的目標表對應憑證>",
+  "data": [{
+    "id": 1,
+    "tagname": "K61_3F_PMSH_NC1_HV_203_PM_KWH_LO",
+    "description": "電錶流動度數",
+    "node_name": "K61P1PMS",
+    "driver_type": "OPC",
+    "address": "K61_3F_CUB_PM.NC1_HV_203.KWH_LO",
+    "tabname": "Zone6_K61_PMS",
+    "zone": "Zone6",
+    "bu": "BU",
+    "site": "K61P1",
+    "floor": "3F",
+    "system": "PMS",
+    "owner": "",
+    "department": "",
+    "data_type": "float",
+    "scan_group": "high_freq",
+    "unit": "KWH",
+    "profile_name": "K61P1PMS-PMS-3F-PMS",
+    "target_source": "mapping",
+    "mapping_key": "table:zone6_k61_pms",
+    "target_table": "FACTORY.ZONE6_K61_PMS",
+    "previous_target": "",
+    "formal_status": "pending",
+    "collector_status": "pending",
+    "tag_address": "ns=2;s=K61P1PMS.PMS.3F.PMS.K61_3F_PMSH_NC1_HV_203_PM_KWH_LO"
+  }],
   "total": 1,
   "collector_enabled": true,
-  "unmapped_count": 1
+  "unmapped_count": 0,
+  "mapping_groups": [{
+    "key": "table:zone6_k61_pms",
+    "tabname": "Zone6_K61_PMS",
+    "count": 1,
+    "profiles": ["K61P1PMS-PMS-3F-PMS"],
+    "options": [{
+      "target_table": "FACTORY.ZONE6_K61_PMS", "db_type": "oracle",
+      "endpoint_id": "ora1", "job_id": 7, "job_name": "Oracle-1", "revision": 3
+    }],
+    "selected": "FACTORY.ZONE6_K61_PMS",
+    "warning": ""
+  }],
+  "collector_routes": {
+    "factory.zone6_k61_pms": {
+      "target_table": "FACTORY.ZONE6_K61_PMS", "db_type": "oracle",
+      "endpoint_id": "ora1", "job_id": 7, "job_name": "Oracle-1", "revision": 3, "warning": ""
+    }
+  },
+  "previous_routes": {}
 }
 ```
 
-啟用 Collector 時，預覽會批次讀取既有 Job。群組與單位依序採用 CSV、既有 Job，再套用下列規則。
+**核對順序**
 
-另回傳 `collector_routes`，格式同下方 `POST /api/collector/routes` 的 `routes`。表名對應與 Step 6 的 Job 對應分開判斷。
+1. `profile_name` 必須在 `tb_device_profile.name` 找到有效的 `description`。`tabname` 保留原文，寫入 TagSystem 的 `tags.tablename`。此規則也適用於只寫 TagSystem 的站台。缺對照時 `target_source=missing`，計入 `unmapped_count`。系統不再用 BU 或 Zone 補表名。`target_source=mapping` 只代表有對照值，仍要檢查每組的 `warning`。
+2. 用 `data[].mapping_key` 連到 `mapping_groups[].key`。表名忽略大小寫分組，缺對照者按 Profile 分組。啟用 Collector 時，從外部唯讀 `table_endpoint_map` 找出同名候選。PG 使用裸名，大小寫沿用 Profile。Oracle 取自對照表的 `SCHEMA.TABLE` 完整原文。若 Profile 本身帶 Schema，只允許該完整名。
+3. 檢查表名格式、Endpoint 及啟用中的 Primary Job。名稱含空白、同一完整表名對應多個 Endpoint、Job 類型不符、同批同一 Endpoint 混用兩種資料庫、無法讀取對照或任一候選無效時，整組有 `warning`，請先修正再推導。即使另有可用候選，也不會自動改投。
+4. `options` 只有一項時預填 `selected` 及各列 `target_table`。多項有效時兩者留空，須從該組選一個完整值。同批同一基礎表名跨 Profile 或 Schema 組也只能選一個目的地。這個選擇只套用到本批點位，不會批次搬移既有整張表。`collector_routes` 以候選完整表名小寫為鍵。移轉既有訂閱時，另核對 `previous_target` 與 `previous_routes`，若無法解析需重載的原 Job 則停止。
+5. `scan_group` 與 `unit` 依序取 CSV、既有訂閱。群組預設 `high_freq`，另可選 `low_freq`。單位再查 Tag Name 的底線分段對照，長關鍵字優先，空白不會清除既有單位。Job 讀取地址以 `ns=2;s=` 開頭，尾段為完整 Tag Name。正式表 `data_type` 固定為 `float`。
 
-- `scan_group` 預設 `high_freq`，也支援 `low_freq`。
-- `unit` 依 Tag Name 的底線分段查單位對照，較長關鍵字優先。查不到可留空。空白值不會清除既有 Job 的單位。
-- `target_source=mapping` 表示 `profile_name` 命中 `tb_device_profile.name` 且 `description` 有目標表。缺少對照時，若 Zone、Tag 首段與 System 齊全則提供 `suggestion`，否則為 `missing`。兩者都列入 `unmapped_count`，須確認或手動補表名。
-- Job 的 `tag_address` 固定以 `ns=2;s=` 開頭，尾段為完整 Tag Name。正式表的 `address` 保留原始 I/O ADDRESS。
-
-> 注意：實際回傳的欄位名稱是 **`tabname`**（不是 `tablename`；`tablename` 是寫入 PG 正式表
-> `tags` 資料表後、該資料表自己的欄位名稱）；`data_type` 目前固定回傳字串 `"float"`（小寫，
-> 不受 Step 3 的 `kw_data_type` 覆寫影響——這支端點推導的是 PG 正式表欄位，不是 Kepware tag
-> 型別）；另外還有 `scan_group`、`tag_address`（給 Collector DB 用）。
-
----
-
-### 步驟 4（執行）：寫入 PG 正式表
+### 步驟 4（執行）：寫入 PG 正式表與 Collector
 
 #### POST /api/pg/execute/pg
 
-推導欄位後寫入 `tags` 正式表 + Collector DB `tags` 表（若有設定 `COLLECTOR_DB_DATABASE`），
-成功後更新 `pg_status = done`。**這是同步端點，不是背景任務**——呼叫會等到正式表（與
-Collector，若有）都寫完才回應，不會回傳 `task_id`，不需要輪詢。  
-**需要 JWT（admin / operator）**
+需要 admin 或 operator。同步回傳結果，無須輪詢任務。
 
 **Request Body**
 
 ```json
 {
-  "preview_token": "<本次推導憑證>",
-  "routes_token": "<本批目標表對應憑證>",
-  "ids": [1]
-}
-```
-
-| 欄位 | 型別 | 說明 |
-|------|------|------|
-| ids | list | 推導的全部列 ID，必填 |
-| preview_token | string | 原推導憑證，必填 |
-| routes_token | string | 啟用 Collector 時必填 |
-| collector | object? | 以暫存 id 為鍵，逐列確認 Job 的群組、單位、目標表 |
-
-網頁將預覽的整批資料一次送出，例如
-
-```json
-{
-  "routes_token": "<本批目標表對應憑證>",
   "ids": [1],
   "preview_token": "<本次推導憑證>",
+  "routes_token": "<本次推導的目標表對應憑證>",
   "collector": {
-    "1": {"scan_group": "high_freq", "unit": "KWH", "target_table": "Zone6_K61_PMS"}
+    "1": {"scan_group": "high_freq", "unit": "KWH", "target_table": "FACTORY.ZONE6_K61_PMS"}
   }
 }
 ```
 
-若有 `collector`，必須同時提供非空的 `ids`，兩者與選取範圍內仍待處理的列須一致，否則回 409。已啟用 Collector 時，未提供 `collector` 僅能直接匯入有目標表對照的列。群組無效、目標表空白或建議值尚未確認會在寫入前回 422。未設定 `COLLECTOR_DB_DATABASE` 時，仍可只寫正式表。
+- `ids` 必須涵蓋同次推導的全部暫存列。提供 `collector` 時，各鍵也必須是這批暫存列的完整 ID 集合。群組、單位（最多 100 字）、完整表名（最多 255 字）都要提供。表名須逐字使用該組 `options[].target_table` 的值。
+- 啟用 Collector 時兩個憑證均必填。僅在各組都有唯一合法目的地且沿用預覽值時才可省略 `collector`。未設定 `COLLECTOR_DB_DATABASE` 時省略 `collector` 與 `routes_token`。
+- 預覽內容、Job 版本或任一候選異動、憑證過期、同名點未完成下架等情況回 409。對照有誤、未選目的地、同表分流、地址或群組無效等回 422。這些檢查在本次寫入兩庫前完成。
 
 **Response 200**
 
 ```json
 {
-  "inserted": 238,
-  "skipped": 7,
-  "errors": [],
-  "total": 245,
-  "new_tagnames": ["K8_2F_CHS_TAG001", "..."],
-  "message": "成功寫入 238 筆至正式表，Collector 235 筆",
-  "collector_inserted": 235,
-  "collector_errors": [
-    { "tagname": "K8_2F_CHS_TAG050", "reason": "value too long for type character varying(50)" }
-  ]
+  "inserted": 1, "skipped": 0, "errors": [], "total": 1,
+  "new_tagnames": ["K61_3F_PMSH_NC1_HV_203_PM_KWH_LO"],
+  "formal_reused": 0,
+  "collector_inserted": 1,
+  "collector_errors": [],
+  "collector_targets": {"FACTORY.ZONE6_K61_PMS": 1},
+  "message": "TagSystem 寫入 1 筆，沿用已完成 0 筆，Collector 寫入 1 筆"
 }
 ```
 
 | 欄位 | 說明 |
 |------|------|
-| inserted / skipped / errors | PG 正式表 `tags` 的寫入結果（`errors`: `[{"tagname","reason"}]`，逐筆 SAVEPOINT，單筆錯誤不影響其餘筆） |
-| new_tagnames | 本次「新插入」（非 `ON CONFLICT DO UPDATE` 更新既有列）的 tagname 清單 |
-| collector_inserted | 只在有設定 `COLLECTOR_DB_DATABASE` 時才出現：Collector DB `tags` 表成功寫入筆數 |
-| collector_errors | 同上，Collector 端逐筆錯誤 `[{"tagname","reason"}]` |
-| collector_targets | 依最終表名統計兩個資料庫均寫入成功的點位，例如 `{"Zone1_K3B_PMS":36}` |
-| message | Collector 部分失敗時會附註「該批 pg_status 維持 pending，修正後可重新執行」——失敗的那幾筆 `pg_status` 不會被標記為 `done`，可直接修正資料後重跑本端點 |
+| `inserted` / `skipped` / `errors` | 本次 TagSystem 寫入（含更新）、略過與逐筆錯誤。錯誤物件含 `tagname`、`reason` |
+| `new_tagnames` | 有執行正式表寫入時，列出本次新增的 Tag 名稱 |
+| `formal_reused` | 前次已寫入且本次重新比對內容仍一致，直接沿用的筆數 |
+| `collector_inserted` / `collector_errors` | 有送 Collector 時回傳成功寫入筆數與逐筆錯誤 |
+| `collector_targets` | 依實際寫入的完整表名統計本次成功訂閱，移轉前的 Job 待辦請另查 Step 6 |
 
-> 若 Collector DB 寫入整批失敗（例如連線失敗，而非個別筆錯誤），會回 **HTTP 500** 並
-> **自動回滾本次新插入到 PG 正式表的資料**（只刪 `new_tagnames` 中的、不影響原本已存在
-> 只是被更新的列），訊息為 `Collector DB 寫入失敗（已回滾本次新增的正式表資料）: ...`。
+**部分失敗與續作**
+
+- 跨 Job 轉出會在正式寫入前、Collector 交易內分別核對原 Endpoint 的其他訂閱。若將歸零回 422。第二次檢查時 TagSystem 可能已完成，需保留暫存列續作。原 Job 識別資料保存在 `collector_origins`，直到 Step 6 待辦登記完成。
+
+- HTTP 200 仍須檢查兩個錯誤清單。TagSystem 失敗列標 `formal_status=failed`，本次不送 Collector。已完成正式表但 Collector 失敗者保留 `formal_status=done`、`collector_status=failed`。整體 `pg_status` 維持 `pending`。
+- 兩個資料庫各自提交。TagSystem 整批交易失敗或 Collector 整批寫入未確認可回 500，已完成的正式列保留。查明原因後重新推導待處理列，使用新憑證。原正式列若消失或內容改變會重新寫入。若跨庫提交期間中斷，請核對兩庫及新舊 Job 待辦。
+- 兩側完成才將 `pg_status` 設為 `done`。若未啟用 Collector，正式表成功即完成且 `collector_status=skip`。遷移前已完成的歷史列為 `formal_status=done`、`collector_status=unknown`，不補發待辦。`pg_status=done` 不表示已 Reload。
 
 ---
 
@@ -1365,32 +1358,46 @@ preview_and_execute pg/derive/scale pg/execute/scale '{"enabled_only":true}'
 | `POST /api/collector/jobs` | 新增，回傳 id 與 success |
 | `PUT /api/collector/jobs/{id}` | 更新完整設定，同網址時 token 留空可保留舊值。換網址必須重填 |
 | `DELETE /api/collector/jobs/{id}` | 只刪 WebUI 的設定 |
-| `POST /api/collector/routes` | 送出 `{"targets":["Zone1_K3B_PMS","zone8_k88_pms"]}`，回傳 jobs、routes 和 legacy_available |
-| `POST /api/collector/reload` | 送出 `{"job_id":1,"revision":1}`，一次重載一支 Job。revision 可省略，提供時檢查版本。選填 `source` 為 `manual`（預設）或 `test` |
+| `POST /api/collector/routes` | 送出 `{"targets":["Zone1_K3B_PMS","zone8_k88_pms"]}`，回傳 jobs、routes、legacy_available 與主庫 Reload 待辦，查全部待辦可送 `{"targets":[]}` |
+| `POST /api/collector/reload` | 一次重載一支 Job。選填 `revision` 供版本檢查。`source` 為 `manual`（預設）或 `test`。結清待辦時帶 `pending_version` |
 
 Job 設定範例
 
 ```json
 {
-  "job_name": "Job-179", "endpoint_id": "kep179",
+  "job_name": "Job-179", "endpoint_id": "kep179", "db_type": "postgresql",
   "reload_url": "https://collector.example.org/reload", "token": "<由管理員填入>",
   "role": "primary", "enabled": true, "description": ""
 }
 ```
 
-Job 名稱和完整網址各自唯一。每個 Endpoint 僅可有一支啟用的 primary。standby 僅供登記。新增 Token 要先設定 `KW_ENCRYPT_KEY`。Endpoint ID 由管理員依 Job 的環境設定輸入，區分大小寫。WebUI 只讀 Collector 的 `table_endpoint_map`，使用修剪後的小寫表名作為 routes 鍵，不修改 tags 的原始表名。每筆結果含 `endpoint_id`、`job_id`、`job_name`、`warning`。未對應、衝突或缺少啟用中的 Primary 時，job_id 為 null，不預選。
+Job 名稱和完整網址各自唯一。每個 Endpoint 僅可有一支啟用的 primary。standby 僅供登記。新增 Token 要先設定 `KW_ENCRYPT_KEY`。Endpoint ID 必須與 Job 環境設定完全相同，包含英文字母大小寫。
+
+`db_type` 可設為 `postgresql`（裸名）、`oracle`（Schema 加表名）、`auto`（Step 4 依完整表名格式判定）。新增省略時預設 `auto`，既有 Job 遷移後也先使用 `auto`。更新未傳該欄位則保留原設定。此欄位供 KIS 核對，不會變更 Job 的連線。
+
+**核對及結清重載待辦**
+
+1. 呼叫 `POST /api/collector/routes`。`routes` 包含要求查詢的表及待辦涉及的表，以修剪前後空白的小寫完整表名為鍵。每筆含 `endpoint_id`、`job_id`、`job_name`、`warning`。外部對照的表名或 Endpoint 含前後空白、對照衝突或缺少啟用中的 Primary 時無法確認 Job。此端點的 `routes_token` 不能用於 Step 4。
+2. `pending_targets` 依原完整表名累加可核對的異動筆數，可能含其他人或先前批次，並非目前訂閱總數。更換到不同 Job 時原 Job 與新 Job 都要 Reload。若表名已改指其他 Endpoint、Job 更換或停用，原待辦保留，列入 `pending_warnings`，不自動轉交。
+3. 核對目標後，用 `jobs` 中該 Job 的 `id`、`revision` 及 `pending_versions` 中以該 ID 為鍵的值，逐支送出。例如 `pending_versions["7"]` 對應下面的 `pending_version`。
+
+```json
+{"job_id":7,"revision":3,"source":"manual","pending_version":"<本次清單中 Job 7 的待辦憑證>"}
+```
+
+4. 清單變更回 409，需刷新後重新核對。手動重載成功才結清該次核對的待辦，呼叫期間新增的批次仍保留。失敗、測試 Reload、同步下架的 Reload 或未傳 `pending_version` 都不結清 Step 6 待辦。重新整理頁面、清空暫存或刪除 Job 設定不會清除主庫待辦。
 
 已有 Job 時，省略 body、設定版本過期、停用或備援皆回 409。只有在 Job 表空白時，無 body 的舊呼叫才會使用 `COLLECTOR_RELOAD_URL` 和 `COLLECTOR_RELOAD_TOKEN`。前端只手動選取此模式。
 
 上游請求為 POST，僅帶 `X-Reload-Token` 作驗證，無 body，逾時 30 秒，不跟隨轉址。204、200 純文字 OK、200 JSON 有成功旗標或有效的 total_tags 視為成功，明確失敗優先。其他回應（含空白 200）與連線錯誤回 502，請先查看 Job 日誌再決定是否重試。回應欄位有 `success`、`message`、`connection`（本次選用 `DIRECT` 或 `PROXY`）、`http_status`（上游 HTTP 狀態，可為 null）、`content_type`、`elapsed_ms`、`total_tags`。不轉發原始回應或 Token。管理員可在操作日誌查詢 `collector_reload`。
 
-- `source=test` 標示管理頁測試，與手動重載使用相同的 admin／operator 權限和啟用中 Primary 限制，確認後**實際重載**。介面傳送所選 Job 的版本。來源僅供記錄，不授予權限，也不改寫匯入進度。
+- `source=test` 標示管理頁測試，與手動重載使用相同的 admin／operator 權限和啟用中 Primary 限制，確認後**實際重載**。介面傳送所選 Job 的版本。測試不會結清待辦，也不改寫匯入進度。
 - `COLLECTOR_USE_PROXY` 未設或為 false 時直接連線。設為 true、1、yes 或 on 時由 Requests 根據環境 Proxy 和 `NO_PROXY` 決定路徑，仍可能顯示 DIRECT。與 Gateway、資料庫連線設定獨立。修改後重啟 WebUI。
 - 操作日誌保留操作者、時間、來源、Job、Endpoint、連線方式、HTTP、格式、耗時、點數及判定訊息。同步下架另記 task ID。尚未收到 HTTP 回應時狀態為空。HTTP 403 只表示上游拒絕，請依連線方式核對代理和 Job 端日誌。
 
 ### 完整流程 curl 腳本範例
 
-使用 Bash、curl、jq，先由登入 API 取得 TOKEN 並設定 BASE。範例只處理已匯入暫存表且經核准的 ID，請自行設定 IDS 為 JSON 整數陣列。若來源有衝突或未對應的表，先回網頁處理。每一步都會顯示預覽並等候確認。第 6 步請另行核對並選取要 Reload 的 Job。
+使用 Bash、curl、jq，先由登入 API 取得 TOKEN 並設定 BASE。範例只處理已匯入暫存表且經核准的 ID，請自行設定 IDS 為 JSON 整數陣列。此範例用於啟用 Collector 的站台，只接受每組唯一合法目的地。若有多個候選或對照警示，請回網頁核對。每一步都會顯示預覽並等候確認。第 6 步請另行核對並選取要 Reload 的 Job。
 
 ```bash
 set -euo pipefail
@@ -1417,10 +1424,25 @@ wait_task() {
 preview_and_execute() {
   local preview result reply
   preview=$(jq -nc --argjson ids "$IDS" --argjson opts "$3" '$opts + {ids:$ids}' | kis_post "$1")
-  jq '{data, collector_routes}' <<<"$preview"
+  jq '{data, mapping_groups, collector_routes, previous_routes}' <<<"$preview"
   if jq -e '.data | length == 0' <<<"$preview" >/dev/null; then
     echo "沒有待處理列，請核對狀態。"
     return 1
+  fi
+  if [[ "$2" == pg/execute/pg ]]; then
+    jq -e '
+      .collector_enabled == true
+      and (.preview_token | length > 0) and (.routes_token | length > 0)
+      and (.mapping_groups | length > 0)
+      and all(.mapping_groups[];
+          .warning == "" and (.options | length == 1)
+          and (.selected | length > 0) and .selected == .options[0].target_table)
+      and all(.previous_routes[]; .warning == "")
+      and all(.data[]; (.target_table | length > 0) and (.tag_address | length > 0))
+    ' <<<"$preview" >/dev/null || {
+      echo "目的地未確認或無法唯一判斷，停止寫入。請回 Step 4 核對。"
+      return 1
+    }
   fi
   read -r -p "已核對點位與目的地？輸入 YES 送出 $2 " reply
   [[ "$reply" == YES ]] || return 1
@@ -1748,7 +1770,7 @@ preview_and_execute pg/derive/scale pg/execute/scale '{"enabled_only":true}'
 { "name": "K61P1PMS-PMS-3F-PMS", "description": "Zone6_K61_PMS" }
 ```
 
-同名會更新。此對照也供 PG 正式表的 `tablename` 使用。Step 4 手動填寫只影響當次 Job。
+同名會更新。`description` 是 TagSystem 的 `tablename` 原文，也是 Step 4 查詢 Collector 完整表名的依據。更新後請重新推導。
 
 ### GET /api/pg/ref/units
 
@@ -2049,6 +2071,8 @@ K66_B1F_WWWT_COD_TK302,K66P1WWWT.WWWT.B1F.WWWT
   "batch_pause": 5.0
 }
 ```
+
+**最後一筆訂閱保護**　若要解除 Collector 訂閱，預演與正式執行都會檢查每個受影響的 Endpoint。排除本批待移除點後，須至少剩下一筆啟用中的訂閱，否則整批停止。這可以避免空清單 Reload 後保留舊 Session。請由管理員先確認 Job 停用及解除訂閱方式。僅剩 Reload 或其後步驟的續作不會重刪訂閱。
 
 1. 預演讀取兩庫，不登入 Kepware、不發 Reload、不排隊、不受批次上限限制。省略 `gateway_id` 依 Channel 路由，指定時只處理屬於該台的列。同步下架只接受已登錄的 Gateway。
 2. 檢視 `summary.details` 中的 `gateway`、`tag_name`、`channel_name`、`device_name`、`tag_groups`、`target_table`、`job_name` 和各階段狀態。預演無失敗、未取消且有可執行資料時，經人員確認後將 `dry_run` 改為 `false`，並帶入 `preview_task_id`（該次預演的任務 ID）。請使用相同帳號、檔案、篩選及模式。預演只能使用一次，重啟後或資料變更時需重做。

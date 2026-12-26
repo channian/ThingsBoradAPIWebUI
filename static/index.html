@@ -406,28 +406,80 @@
                     <div class="kis-card">
                         <div class="kis-card-head"><div class="kis-card-title">
                             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><ellipse cx="8" cy="3.5" rx="5.5" ry="1.8"/><path d="M2.5 3.5v9c0 1 2.5 1.8 5.5 1.8s5.5-.8 5.5-1.8v-9"/></svg>
-                            PG 正式表 + Collector 寫入
+                            TagSystem 正式表 + Collector 寫入
                         </div></div>
                         <div style="display:flex;gap:8px;margin-bottom:12px">
                             <button class="btn btn-outline" @click="derivePg()" :disabled="pgDerive.loading || pgDerive.executing">
                                 {{ pgDerive.loading ? '推導中…' : '推導 PG 欄位' }}
                             </button>
-                            <button class="btn btn-primary" @click="executePg" :disabled="pgDerive.executing || pgDerive.loading || !pgDerive.data.length || pgInvalid || pgStale || pgDerive.checking || jobs.running !== null">
+                            <button class="btn btn-primary" @click="executePg" :disabled="pgBlocked">
                                 {{ pgDerive.executing ? '寫入中…' : '執行寫入' }}
                             </button>
                         </div>
-                        <div v-if="pgDerive.data.length && pgStale && !pgDerive.checking" class="banner warn">
-                            尚未取得有效的預覽或 Job 對應，請重新推導 PG 欄位。
-                        </div>
+                        <template v-if="pgDerive.data.length">
+                            <div v-if="pgStale || pgMissing" class="banner warn" role="alert">
+                                預覽已失效或缺少表名對照資料，請重新推導 PG 欄位。
+                            </div>
+                            <div class="filter-bar pg-check-head">
+                                <strong>目標表核對</strong>
+                                <span>{{ pgDerive.groups.length }} 組 · {{ pgDerive.data.length }} 點</span>
+                                <span class="pill" role="status" :class="pgPending.length ? 'pill-warn' : 'pill-ok'">
+                                    待處理 {{ pgPending.length }} 組
+                                </span>
+                                <label><input type="checkbox" v-model="pgDerive.pendingOnly"> 只看待處理</label>
+                            </div>
+                            <div class="gw-hint">
+                                <template v-if="pgDerive.collector">每組選擇一個 Collector 目標表，套用到同組全部點位。Oracle 表名包含 Schema。</template>
+                                <template v-else>Collector 未啟用，本次只寫入 TagSystem。</template>
+                                篩選只影響核對清單，執行時仍會寫入整批。
+                            </div>
+                            <div v-if="pgPending.length" class="banner warn" role="alert">
+                                請先處理下方所有待處理項目。若缺少對照，請補齊設定後重新推導。
+                            </div>
+                            <div v-if="pgRows.length" class="tbl-wrap pg-mappings">
+                                <table aria-label="目標表核對">
+                                    <thead><tr>
+                                        <th>TagSystem 表名</th><th>Profile</th><th class="td-num">點數</th>
+                                        <template v-if="pgDerive.collector">
+                                            <th>Collector 目標表</th><th>目的資料庫</th><th>Endpoint / Job</th>
+                                        </template>
+                                        <th>核對結果</th>
+                                    </tr></thead>
+                                    <tbody>
+                                        <tr v-for="{ group, option, reason, moved } in pgRows" :key="group.key">
+                                            <td class="td-mono">{{ group.tabname || '—' }}</td>
+                                            <td class="td-mono"><div v-for="profile in group.profiles" :key="profile">{{ profile || '—' }}</div></td>
+                                            <td class="td-num">{{ group.count }}</td>
+                                            <template v-if="pgDerive.collector">
+                                                <td class="td-mono">
+                                                    <select v-if="group.options.length > 1" class="select"
+                                                            :aria-label="group.tabname + ' 的 Collector 目標表'"
+                                                            v-model="group.selected" :title="group.selected" :disabled="pgDerive.executing || !!group.warning || pgStale">
+                                                        <option disabled value="">請選擇目標表</option>
+                                                        <option v-for="o in group.options" :key="o.target_table" :value="o.target_table"
+                                                                :title="dbLabel(o.db_type) + ' · ' + o.endpoint_id + ' / ' + o.job_name">{{ o.target_table }}</option>
+                                                    </select>
+                                                    <span v-else>{{ option?.target_table || '—' }}</span>
+                                                </td>
+                                                <td>{{ dbLabel(option?.db_type) }}</td>
+                                                <td><template v-if="option">{{ option.endpoint_id }}<br>{{ option.job_name }}</template><template v-else>—</template></td>
+                                            </template>
+                                            <td>
+                                                <span v-if="reason" class="pg-reason">{{ reason }}</span>
+                                                <span v-else-if="moved" class="pill pill-warn">移轉 {{ moved }} 點</span>
+                                                <span v-else class="pill pill-ok">已對照</span>
+                                            </td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div v-else-if="pgDerive.pendingOnly && !pgMissing" class="banner ok">沒有待處理項目，可取消篩選查看所有表名。</div>
+                            <div class="filter-bar pg-check-head">
+                                <strong>點位明細</strong>
+                                <span v-if="pgDerive.collector">左右捲動可核對兩邊的地址。已寫入 TagSystem 的點位只會續作 Collector。</span>
+                            </div>
+                        </template>
                         <template v-if="pgDerive.data.length && pgDerive.collector">
-                            <div v-if="pgDerive.checking" class="banner" role="status">正在核對 Endpoint 與 Job…</div>
-                            <div v-else-if="pgUnrouted" class="banner warn" role="alert">
-                                {{ pgUnrouted }} 筆無法對應到啟用中的 Primary Job。仍可寫入，但 Step 6 不會為這些點位預選 Job。請核對 table_endpoint_map 和「設定 → Collector Job 管理」。
-                            </div>
-                            <div v-if="pgUnmapped" class="banner warn" role="alert">
-                                {{ pgUnmapped }} 筆找不到目標表對照。請核對 Zone 建議值或補填表名，也可到「設定 → 目標表對照」補上後重新推導。
-                            </div>
-                            <div v-if="pgInvalid" class="banner err" role="alert">請先補齊目標表、選擇有效的訂閱群組，並確認每筆都有 Job 地址。</div>
                             <div class="filter-bar">
                                 <label for="batch-scan">全部 {{ pgDerive.data.length }} 筆</label>
                                 <select class="select" id="batch-scan" v-model="pgDerive.batchGroup" :disabled="pgDerive.executing">
@@ -438,26 +490,21 @@
                                 <span>單位可留空。重新推導會重設本次編輯。</span>
                             </div>
                         </template>
-                        <div v-if="pgDerive.data.length" class="tbl-wrap">
+                        <div v-if="pgDerive.data.length" class="tbl-wrap pg-points">
                             <table>
-                                <thead><tr><th>Tag Name</th>
-                                    <template v-if="pgDerive.collector"><th>目標表</th><th>Endpoint</th><th>Collector Job</th><th>訂閱群組</th><th>單位</th><th>Job 地址</th></template>
-                                    <th>node_name</th><th>driver</th><th>zone</th><th>bu</th><th>site</th><th>floor</th><th>system</th><th>owner</th></tr></thead>
+                                <thead><tr><th>Tag Name</th><th>TagSystem 狀態</th><th>TagSystem 表名</th>
+                                    <template v-if="pgDerive.collector"><th>Collector 狀態</th><th>Collector 目標表</th><th>訂閱群組</th><th>單位</th><th>Job 地址</th></template>
+                                    <th>TagSystem 地址</th><th>Profile</th><th>node_name</th><th>driver</th><th>zone</th><th>bu</th><th>site</th><th>floor</th><th>system</th><th>owner</th></tr></thead>
                                 <tbody>
                                     <tr v-for="r in pgDerive.data" :key="r.id">
                                         <td class="td-mono">{{ r.tagname }}</td>
+                                        <td><span class="pill" :class="'pill-' + statusKind(r.formal_status)">{{ pgStatusText(r.formal_status) }}</span></td>
+                                        <td class="td-mono">{{ r.tabname || '—' }}</td>
                                         <template v-if="pgDerive.collector">
-                                            <td class="ed-cell" style="min-width:215px">
-                                                <input class="input" aria-label="目標表" v-model="r.target_table" @input="refreshPreviewJobs" maxlength="255" :disabled="pgDerive.executing" placeholder="請填入目標表">
-                                                <div style="margin-top:4px">
-                                                    <span class="pill" :class="!r.target_table.trim() ? 'pill-err' : r.target_source === 'mapping' && r.target_table === r.initialTarget ? 'pill-ok' : 'pill-warn'">
-                                                        {{ !r.target_table.trim() ? '缺少表名' : r.target_table !== r.initialTarget ? '手動填入' : r.target_source === 'mapping' ? '已對照' : '未對照，請確認' }}
-                                                    </span> {{ r.profile_name }}
-                                                </div>
-                                            </td>
-                                            <td class="td-mono">{{ jobRoute(r)?.endpoint_id || '—' }}</td>
-                                            <td><span v-if="jobRoute(r)?.job_id">{{ jobRoute(r).job_name }}</span>
-                                                <span v-else class="pill pill-warn">{{ jobRoute(r)?.warning || '待核對' }}</span>
+                                            <td><span class="pill" :class="'pill-' + statusKind(r.collector_status)">{{ pgStatusText(r.collector_status) }}</span></td>
+                                            <td class="td-mono">
+                                                {{ pgOption(r)?.target_table || '待核對' }}
+                                                <div v-if="r.previous_target">原表 {{ r.previous_target }}</div>
                                             </td>
                                             <td class="ed-cell" style="min-width:140px">
                                                 <select class="select" aria-label="訂閱群組" v-model="r.scan_group" :disabled="pgDerive.executing">
@@ -468,6 +515,8 @@
                                             <td class="ed-cell" style="min-width:96px"><input class="input" aria-label="單位" maxlength="100" v-model="r.unit" :disabled="pgDerive.executing"></td>
                                             <td class="td-mono" style="min-width:230px;white-space:normal;overflow-wrap:anywhere">{{ r.tag_address || '缺少 Channel 或 Device' }}</td>
                                         </template>
+                                        <td class="td-mono">{{ r.address || '—' }}</td>
+                                        <td class="td-mono">{{ r.profile_name || '—' }}</td>
                                         <td>{{ r.node_name }}</td><td>{{ r.driver_type }}</td>
                                         <td>{{ r.zone }}</td><td>{{ r.bu }}</td><td>{{ r.site }}</td>
                                         <td>{{ r.floor }}</td><td>{{ r.system }}</td><td>{{ r.owner }}</td>
@@ -479,6 +528,7 @@
                              :style="{ background: (pgDerive.result.failed || pgDerive.result.errors?.length || pgDerive.result.collector_errors?.length) ? 'var(--err-soft)' : 'var(--ok-soft)' }">
                             <span v-if="pgDerive.result.failed">寫入失敗</span>
                             <span v-else>正式表寫入 {{ pgDerive.result.inserted }} 筆</span>
+                            <template v-if="pgDerive.result.formal_reused">，沿用已寫入的正式表 {{ pgDerive.result.formal_reused }} 筆</template>
                             <template v-if="pgDerive.result.collector_inserted !== undefined">，Collector {{ pgDerive.result.collector_inserted }} 筆</template>
                             <span v-if="pgDerive.result.errors?.length" style="color:var(--err)">，正式表錯誤 {{ pgDerive.result.errors.length }} 筆</span>
                             <span v-if="pgDerive.result.collector_errors?.length" style="color:var(--err)">，Collector 失敗 {{ pgDerive.result.collector_errors.length }} 筆</span>
@@ -630,12 +680,13 @@
                                 {{ jobs.running !== null ? 'Reload 中…' : 'Reload 已選取 (' + jobs.selected.length + ')' }}
                             </button>
                         </div>
-                        <div class="gw-hint">依本頁最近一次 Step 4 成功寫入的點位預選 Primary Job。重新整理網頁後可手動選取。每支 Job 只呼叫一次。</div>
+                        <div v-if="jobs.shared" class="gw-hint">待重載清單由全系統共用，包含其他操作人員與先前批次。請手動確認勾選的 Job，每支 Job 都會重新載入全部訂閱。沒有待辦時仍可手動重載。</div>
+                        <div v-else class="gw-hint">依本頁最近一次 Step 4 成功寫入的點位預選 Primary Job。重新整理網頁後可手動選取。每支 Job 只呼叫一次。</div>
                         <div v-if="jobs.error" class="banner err" role="alert">{{ jobs.error }}</div>
                         <div v-else-if="jobs.loading" class="banner" role="status">載入 Job 清單中…</div>
                         <template v-else>
                             <div v-if="reloadPlan.warnings.length" class="banner warn" role="alert">
-                                <div>下列表名未納入預選
+                                <div>請先核對以下待重載項目
                                     <div v-for="msg in reloadPlan.warnings" :key="msg">{{ msg }}</div>
                                 </div>
                             </div>
@@ -643,7 +694,7 @@
                             <div v-if="!reloadPlan.rows.length" class="banner warn">沒有啟用中的 Primary，請由管理員至設定頁新增或啟用 Collector Job。</div>
                             <div v-else class="tbl-wrap">
                                 <table>
-                                    <thead><tr><th>選取</th><th>Endpoint</th><th>Job</th><th>本次點位</th><th>結果</th><th>操作</th></tr></thead>
+                                    <thead><tr><th>選取</th><th>Endpoint</th><th>Job</th><th>{{ jobs.shared ? '待重載' : '本次點位' }}</th><th>結果</th><th>操作</th></tr></thead>
                                     <tbody><tr v-for="j in reloadPlan.rows" :key="j.id">
                                         <td><input type="checkbox" :aria-label="'選取 ' + j.job_name" v-model="jobs.selected" :value="j.id" :disabled="jobs.running !== null"></td>
                                         <td class="td-mono">{{ j.endpoint_id }}</td><td>{{ j.job_name }}</td><td>{{ j.count }}</td>
@@ -658,7 +709,7 @@
                                                     <span v-if="jobs.results[j.id].total_tags != null"> · 共 {{ jobs.results[j.id].total_tags }} 點</span>
                                                 </div>
                                             </template>
-                                            <span v-else>{{ j.count ? '待執行' : '可手動執行' }}</span>
+                                            <span v-else>{{ j.count ? '待重載' : '可手動執行' }}</span>
                                         </td>
                                         <td><button class="btn btn-outline btn-sm" @click="reloadCollector(j)" :disabled="jobs.running !== null || pgDerive.executing">{{ jobs.results[j.id]?.success === false ? '重試' : 'Reload' }}</button></td>
                                     </tr></tbody>
@@ -1099,9 +1150,10 @@
                     <div v-else-if="!jobs.list.length" class="gw-hint">{{ jobs.loading ? '載入中…' : '尚未設定 Collector Job' }}</div>
                     <div v-else class="tbl-wrap">
                         <table>
-                            <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th>操作</th></tr></thead>
+                            <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>目的資料庫</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th>操作</th></tr></thead>
                             <tbody><tr v-for="j in jobs.list" :key="j.id">
                                 <td>{{ j.job_name }}</td><td class="td-mono">{{ j.endpoint_id }}</td>
+                                <td>{{ dbLabel(j.db_type || 'auto') }}</td>
                                 <td class="td-mono">{{ j.reload_url }}</td><td>{{ j.role === 'primary' ? 'Primary' : 'Standby' }}</td>
                                 <td><span class="pill" :class="j.enabled ? 'pill-ok' : 'pill-muted'">{{ j.enabled ? '啟用' : '停用' }}</span></td>
                                 <td>{{ j.description }}</td>
@@ -1361,6 +1413,13 @@
             <div style="display:grid;gap:12px;margin:16px 0">
                 <label class="lf-row">Job 名稱<input class="input" v-model.trim="jobForm.job_name" required maxlength="120"></label>
                 <label class="lf-row">Endpoint ID<input class="input" v-model.trim="jobForm.endpoint_id" required maxlength="120" placeholder="例 kep179"></label>
+                <label class="lf-row">目的資料庫
+                    <select class="select" v-model="jobForm.db_type">
+                        <option value="auto">自動判斷（依目標表格式）</option>
+                        <option value="postgresql">PostgreSQL（表名）</option>
+                        <option value="oracle">Oracle（Schema.表名）</option>
+                    </select>
+                </label>
                 <label class="lf-row">Reload URL<input class="input" type="url" v-model.trim="jobForm.reload_url" required placeholder="http://主機:8777/reload"></label>
                 <label class="lf-row">Reload Token<input class="input" type="password" autocomplete="new-password" v-model="jobForm.token" :required="!jobForm.id" :placeholder="jobForm.id ? '留空保留原值，換網址需重填' : 'X-Reload-Token'"></label>
                 <label class="lf-row">角色<select class="select" v-model="jobForm.role"><option value="primary">Primary</option><option value="standby">Standby</option></select></label>

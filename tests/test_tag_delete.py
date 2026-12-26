@@ -42,7 +42,8 @@ def sql(query, collector=False):
 
 
 def tables():
-    return [sql("SELECT tagname FROM tags ORDER BY tagname", db) for db in (True, False)]
+    return [sql("SELECT tagname FROM tags WHERE tagname NOT IN ('KEEP178','KEEP179') ORDER BY tagname", True),
+            sql("SELECT tagname FROM tags ORDER BY tagname")]
 
 
 @pytest.fixture
@@ -57,9 +58,86 @@ def setup(api_client, make_state, monkeypatch, tmp_path):
     make_map()
     create(api_client)
     create(api_client, endpoint="kep178")
+    # 各 Job 都有本次作業以外的啟用點。kep179 的保留點屬於不同表。
+    sql("""INSERT INTO tags (tagname,tag_address,target_table,enable) VALUES
+           ('KEEP179','ns=2;s=KEEP179','EXTRA',1),
+           ('KEEP178','ns=2;s=KEEP178','Zone8_K88_PMS',1)""", True)
     seed([dict(tagname=TAG, tag_address=ADDRESS, target_table="Zone1_K3B_PMS", address="sensor")])
     uid = upload(api_client, f"name,type\n{TAG},{PROFILE}")
     return uid, first, second, reload
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM tags WHERE tagname='KEEP179'",
+    "UPDATE tags SET enable=0 WHERE tagname='KEEP179'",
+    "UPDATE tags SET target_table='SCHEMA.EXTRA' WHERE tagname='KEEP179'",
+    "UPDATE table_endpoint_map SET endpoint_id='KEP179' WHERE target_table='extra'",
+    "UPDATE table_endpoint_map SET endpoint_id='kep179 ' WHERE target_table='extra'",
+], ids=["last", "disabled", "wrong-schema", "endpoint-case", "endpoint-space"])
+def test_preview_refuses_to_empty_job(api_client, setup, change):
+    uid, _, second, reload = setup
+    sql(change, True)
+    response = post_delete(api_client, OP, uid, dry_run=True)
+    assert response.status_code == 400, response.text
+    assert "kep179" in response.text and "舊 Session" in response.text
+    assert tables() == [[(TAG,)], [(TAG,)]]
+    assert not sql("SELECT * FROM tag_delete_pending")
+    assert not second.login_calls and not reload.called
+
+
+def test_last_enabled_tags_in_same_batch_block_other_endpoints_too(api_client, setup):
+    _, first, second, reload = setup
+    sql("DELETE FROM tags WHERE tagname='KEEP179'", True)
+    seed([dict(tagname="T2", tag_address="ns=2;s=CHA.DEV1.T2", target_table="extra"),
+          dict(tagname="T3", tag_address="ns=2;s=CHA.DEV1.T3", target_table="Zone8_K88_PMS")])
+    uid = upload(api_client, f"name,type\n{TAG},{PROFILE}\nT2,CHA.DEV1\nT3,CHA.DEV1")
+    before = tables()
+    response = post_delete(api_client, OP, uid, dry_run=True)
+    assert response.status_code == 400 and "kep179" in response.text
+    assert tables() == before and not sql("SELECT * FROM tag_delete_pending")
+    assert not first.login_calls and not second.login_calls and not reload.called
+
+
+def test_boolean_survivor_counts_and_unaffected_empty_endpoint_does_not_block(api_client, setup):
+    uid, _, second, reload = setup
+    sql("""DELETE FROM tags WHERE tagname='KEEP178';
+           ALTER TABLE tags ALTER COLUMN enable DROP DEFAULT;
+           ALTER TABLE tags ALTER COLUMN enable TYPE boolean USING (enable=1)""", True)
+    tid, _ = run(api_client, uid)
+    _, result = run(api_client, uid, tid)
+    assert result["success"] == 1, result
+    assert sql("SELECT tagname, enable FROM tags", True) == [("KEEP179", True)]
+    assert len(second.delete_tag_calls) == reload.call_count == 1
+
+
+def test_survivor_disabled_after_precheck_blocks_before_any_progress(api_client, setup, monkeypatch):
+    uid, _, second, reload = setup
+    tid, _ = run(api_client, uid)
+    original = tag_delete.unsubscribe
+
+    def disable_then_unsubscribe(*args, **kwargs):
+        # 模擬排隊後的核對已完成，另一個管理員在取消訂閱前停用剩餘點。
+        sql("UPDATE tags SET enable=0 WHERE tagname='KEEP179'", True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tag_delete, "unsubscribe", disable_then_unsubscribe)
+    _, result = run(api_client, uid, tid)
+    assert result["fail"] == 1 and "舊 Session" in str(result["errors"])
+    assert tables() == [[(TAG,)], [(TAG,)]]
+    assert not sql("SELECT * FROM tag_delete_pending")
+    assert not second.delete_tag_calls and not reload.called
+
+
+def test_reload_only_resume_does_not_recheck_already_removed_subscriptions(api_client, setup):
+    uid, _, second, reload = setup
+    tid, _ = run(api_client, uid)
+    reload.return_value = reply(503, b"")
+    _, failed = run(api_client, uid, tid)
+    assert failed["fail"] == 1 and sql("SELECT stage FROM tag_delete_pending") == [("reload",)]
+    sql("DELETE FROM tags WHERE tagname='KEEP179'", True)
+    tid, preview = run(api_client, uid)
+    assert preview["details"][0]["resume"]
+    assert not second.delete_tag_calls and reload.call_count == 1
 
 
 def test_k66_preview_delete_and_job_order(api_client, setup):

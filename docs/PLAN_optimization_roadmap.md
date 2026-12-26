@@ -368,6 +368,9 @@ Phase 4「打磨」：P2-5 小項 + P3 依使用者需求挑選
 
 | 項目 | 狀態 |
 |------|------|
+| Step 4 表名核對 | TagSystem 依 Profile，Collector 依完整表名選擇 PG 或 Oracle。相同表名依整批擇一。Job 端保持原狀。實際 Oracle 表名及現場寫入待驗證。 |
+| Step 4 兩庫續作 | 主庫保留兩邊狀態，重新比對後只重試缺項。既有正式列變動需重新核對。 |
+| Step 6 共用待辦 | 主庫保存跨批次待辦，驗證版本後手動重載。下架、移轉可避免清空原 Job 的啟用清單。 |
 | Step 3～5 預覽一致性 | 送出須核對已預覽的 ID、內容、路由與 Collector Job 版本。Step 3、5 排隊前拒絕無效批次大小。待現場驗收。 |
 | 建點衝突 | 只停止本次任務該台後續建點，保留 pending 供工程師判斷。已修正跨頁 CSV 的重複與新增統計。 |
 | 下一批功能 | IO Map 同名異址、PG 參照表維護、匯出 10,000 筆截斷待處理。PG 排版留到 Dashboard。 |
@@ -384,7 +387,7 @@ Phase 4「打磨」：P2-5 小項 + P3 依使用者需求挑選
 | G2 自訂 CA 憑證對 DB Gateway 無效 | ⏸ 降為低（兩台設定相同）；若現場是「關閉 SSL 驗證」在用才需補 |
 | G3 / G6 | ❎ 不成立（Proxy 相同、同一套 KIS） |
 | Collector Reload 連線與診斷 | 舊版加入 NO_PROXY 後現場驗證通過。新版預設直連，支援獨立代理設定、管理頁實際重載與三個入口共用操作日誌。新版待現場驗收。 |
-| G4 多 Collector Job | 共用 Collector DB，讀取 table_endpoint_map，WebUI 主庫管理 collector_job。已完成分流、結果及重試，主備切換留待後續。 |
+| G4 多 Collector Job | 共用 Collector DB，讀取 table_endpoint_map，WebUI 主庫管理 collector_job。已完成分流、結果及重試，主備切換與同表雙寫留待後續。 |
 | 資料型態編號對照 | ⚠️ **只有 1=Boolean、7=DWord、8=Float 經使用者在實務上確認**；其餘（2–6、9–15）來自 Gateway 的 PUT 文件，未驗證。前端 Step 3 的 data_type 下拉目前列出全部 1–15（`KW_DATA_TYPES`），後端覆寫端點不限制範圍。建議：預設只提供已確認的型態，其餘標示「未驗證」。（11/22 已完成：Step 3 下拉分「已確認／未驗證」兩組，常數 `KW_DATA_TYPES_CONFIRMED = [1, 7, 8]`，選到未驗證型態只提醒、不禁止；確認視窗會提示筆數） |
 | 舊點 data_type=0 校正 | ✅ **結案（11/23）：目前沒有證據顯示還有資料型態為 0 的點。** 實測抽查：有設定 Scale 的舊點（K27_2F_PMS_PL2_KWH）與沒啟用 Scale 的舊點（K27_2F_HVAC_MAU201_PM_I_C）的 `TAG_DATA_TYPE` 都是 8；使用者先前說的「0」是說錯——實際上是「沒調整 Scale 時，Scale 輸出型態 `TAG_SCALING_SCALED_DATA_TYPE` 的 Kepware 預設值為 9(Double)」，與點位本身的資料型態是各自獨立的欄位。原因也吻合：Step 5 的 PUT 一直都帶 `data_type`（6/14 起；7/27 前固定 8），舊點跑過 Step 5 即已修正。**已完成並保留的後端**（不做前端；萬一日後發現有 0 的點可直接使用）：`POST /api/kw/datatype-check`（檢查唯讀／校正需明確 ids／讀回斷路器）。實測確認：只送 `data_type` 的 PUT 是部分更新（描述／掃描週期／位址／讀寫權限／Scale 皆不受影響）；`PROJECT_ID` 為專案層欄位，每次修改都會變，比對時忽略（已修正）。限制：只能處理暫存表 `tb_status=done` 的列（舊點暫存紀錄已刪除）；若日後真有 0 的點且量大，需另行決定目標清單來源（Gateway 若有「列出 tag」端點，或改用 CSV）。 |
 

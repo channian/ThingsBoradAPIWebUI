@@ -4,9 +4,9 @@
 
 ## 版本與畫面來源
 
-手冊對應以 `11f8dff` 為基礎的 `fix/kis-preview-consistency` 建點預覽與衝突處理版，Gateway API 對照 `8bb55b3`。按鈕、步驟與權限依 `static/index.html`、`static/js/app.js` 及 `app/main.py`。地址與對應表參照 `app/pg_client.py`、`app/collector_jobs.py`。刪除順序和續作依 `app/tag_delete.py`、`docs/HANDOFF.md` 及相關測試。
+手冊對應以 `432a8af` 為基礎的 `feat/kis-table-mapping` 表名核對與同步續作版，Gateway API 對照 `8bb55b3`。按鈕、步驟與權限依 `static/index.html`、`static/js/app.js` 及 `app/main.py`。地址與對應表參照 `app/pg_client.py`、`app/collector_jobs.py`。刪除順序和續作依 `app/tag_delete.py`、`docs/HANDOFF.md` 及相關測試。
 
-圖 04a 取自本版 WebUI 的 Chromium 模擬回應，示範 A 台停送與 B 台完成。原有 11 張圖沿用 Collector 連線診斷版，按鈕狀態及提示文字請以本版操作說明為準。這 11 張圖取自隔離測試環境的 WebUI，以測試 PostgreSQL、兩個模擬 Gateway 和模擬 Job 操作。重拍時先在沒有該 Channel 的快取和棟別對應時預演 K61 兩筆，記錄錯誤，再到第 3 步同步全部 Gateway 並回到刪除頁重新預演。拍到成功預演即可停止。匯入流程使用一筆 NO 和一筆 YES，確認 Scale 只列後者。第 6 步截圖使用模擬成功回應。管理頁依序測試取消、上游 403 和重載成功，確認取消時無請求，成功時單一 Job 回報 283 點後取圖。畫面說明測試環境的結果，現場 Channel 是否存在及同名情況仍需核對。
+本版圖 05、07、11 使用新版 WebUI、Chromium 及模擬 API。圖 05 為兩個 Profile 共用一個基礎表名，選定 Oracle 並顯示一筆續作。圖 07 顯示共用待辦及異常警告，圖 11 是 Job 類型設定。圖 04a 沿用預覽版的衝突模擬，其餘圖取自原有隔離測試環境。所有範例均未連接現場。重拍時請使用測試資料，遮蔽網址、帳密及 Token。Job 讀取與 Reload 行為依據 channian/20190418 的 156b617，尚需核對現場部署版本。
 
 ## 更新
 

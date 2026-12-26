@@ -47,7 +47,7 @@ def execution_rows(req, rows):
 
 
 def routes_token(user, routes, jobs):
-    # 手動改表名後可單獨刷新，不替已變更的暫存列重新簽章。
+    # 舊 /routes 查詢的相容欄位。Step 4 使用 pg_sync.preview 簽署的完整候選清單。
     versions = {job["id"]: job["revision"] for job in jobs}
     return sign(user, "collector", routes,
                 {key: versions.get(route["job_id"]) for key, route in routes.items()})

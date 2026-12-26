@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 class JobSettings(BaseModel):
     job_name: str = Field(min_length=1, max_length=120)
     endpoint_id: str = Field(min_length=1, max_length=120)
+    db_type: Literal["auto", "postgresql", "oracle"] = "auto"
     reload_url: str = Field(max_length=2048)
     token: Optional[SecretStr] = None
     role: Literal["primary", "standby"] = "primary"
@@ -45,6 +46,7 @@ class ReloadRequest(BaseModel, extra="forbid"):
     job_id: int = Field(gt=0)
     revision: Optional[int] = None
     source: Literal["manual", "test"] = "manual"
+    pending_version: Optional[str] = None
 
 
 def resolve_targets(pg, targets, jobs):

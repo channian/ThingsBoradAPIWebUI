@@ -93,6 +93,29 @@ def pending_names(pg, names):
         return [r[0] for r in cur.fetchall()]
 
 
+def check_remaining(cur, endpoints, remove, *, lock=False):
+    """Job 的訂閱清單若變空，Reload 可能保留舊 Session。逐個受影響的 Endpoint 核對。"""
+    for endpoint in sorted(set(endpoints)):
+        if lock:
+            # 不同 Gateway 也可能共用 Job。按固定順序序列化同一 Endpoint 的下架，
+            # 避免兩批互相把對方當作剩餘點位。交易結束自動釋放。
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('kis.tag_delete'), hashtext(%s))",
+                        (endpoint,))
+        # 沿用 Job 的完整表名與 Endpoint 比對；外部對照表只讀。
+        # 執行時鎖住一個確定保留的訂閱，避免提交前被改為停用。
+        cur.execute("""
+            SELECT 1 FROM tags t
+            WHERE t.enable::text IN ('1', 'true', 't') AND NOT (t.tagname = ANY(%s))
+              AND EXISTS (SELECT 1 FROM table_endpoint_map m
+                          WHERE lower(m.target_table) = lower(t.target_table)
+                            AND m.endpoint_id = %s)
+            LIMIT 1
+        """ + (" FOR SHARE OF t" if lock else ""), (remove, endpoint))
+        if not cur.fetchone():
+            raise DeleteError(f"Endpoint「{endpoint}」異動後將無啟用點位，Reload 可能保留舊 Session。"
+                              "已停止整批異動，請由管理員確認 Job 停用與解除訂閱方式。")
+
+
 def inspect_batch(pg, parts, sync_only=False):
     """只讀。以 Collector 完整 OPC UA 位址識別點位，正式表的 address 是感測器位址。"""
     names = [item["tag_name"] for part in parts for item in part.items]
@@ -154,6 +177,10 @@ def inspect_batch(pg, parts, sync_only=False):
                 saved["endpoint"] = route["endpoint_id"]
                 job = dict(route, revision=revisions[route["job_id"]])
             result[name] = dict(snapshot=saved, stage=stage, job=job, pending=name in pending)
+    remove = [name for name, row in result.items() if row["stage"] == "collector"]
+    if remove:
+        with pg._get_collector_conn() as conn, conn.cursor() as cur:
+            check_remaining(cur, (result[n]["job"]["endpoint_id"] for n in remove), remove)
     return result
 
 
@@ -182,12 +209,14 @@ def unsubscribe(pg, batch, reload_job, cancelled):
     if not groups:
         return
     if remove:
-        with pg._get_conn() as conn, conn.cursor() as cur:
-            for name in remove:
-                if not batch[name]["pending"]:
-                    cur.execute("""INSERT INTO tag_delete_pending(tagname,snapshot,stage)
-                                   VALUES (%s,%s,'collector')""", (name, Json(batch[name]["snapshot"])))
         with pg._get_collector_conn() as conn, conn.cursor() as cur:
+            check_remaining(cur, (batch[n]["job"]["endpoint_id"] for n in remove), remove, lock=True)
+            # 通過最後一次核對才寫入續作紀錄。主庫仍須先於 Collector 提交。
+            with pg._get_conn() as main_conn, main_conn.cursor() as progress:
+                for name in remove:
+                    if not batch[name]["pending"]:
+                        progress.execute("""INSERT INTO tag_delete_pending(tagname,snapshot,stage)
+                                            VALUES (%s,%s,'collector')""", (name, Json(batch[name]["snapshot"])))
             for name in remove:
                 if cancelled():
                     raise DeleteError("已取消，Collector 交易已回滾")

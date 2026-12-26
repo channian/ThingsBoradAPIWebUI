@@ -1,4 +1,5 @@
 from app import main
+from tests.exec_helpers import seed_destination
 from tests.exec_helpers import post_pg, make_gateway, post_kw
 from tests.fake_kepware import make_fake_kepware_client, poll_task
 
@@ -65,6 +66,7 @@ def test_k61_addresses_from_csv(api_client, admin_headers, make_state, monkeypat
     call, = state.create_tag_calls
     assert (call["channel_name"], call["device_name"], call["tag_group"], call["tag_name"]) == (
         "K61P1PMS", "PMS", "3F.PMS", tag)
+    seed_destination(api_client, "Zone6_K61_PMS")
     resp = post_pg(api_client, admin_headers)
     assert resp.json()["collector_inserted"] == 1, resp.text
     with main.pg_client._get_conn() as conn, conn.cursor() as cur:

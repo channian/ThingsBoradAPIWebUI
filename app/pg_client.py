@@ -6,7 +6,7 @@ PostgreSQL 資料庫客戶端
 
 import os
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Optional
 
@@ -215,12 +215,14 @@ class PGClient:
             self._ensure_ref_tables(conn)
             self._ensure_extra_columns(conn)
             with conn.cursor() as cur:
+                migrations = Path(__file__).parent / "migrations"
                 for table, filename in (("collector_job", "001_collector_job.sql"),
                                         ("tag_delete_pending", "002_tag_delete_pending.sql")):
                     cur.execute("SELECT to_regclass(%s)", (table,))
                     if cur.fetchone()[0] is None:
-                        migration = Path(__file__).parent / "migrations" / filename
-                        cur.execute(migration.read_text(encoding="utf-8"))
+                        cur.execute((migrations / filename).read_text(encoding="utf-8"))
+                cur.execute((migrations / "003_collector_job_db_type.sql").read_text(encoding="utf-8"))
+                cur.execute((migrations / "004_pg_sync.sql").read_text(encoding="utf-8"))
 
     def test_connection(self) -> dict:
         """測試 PG 連線並確保參照表存在"""
@@ -1017,7 +1019,7 @@ class PGClient:
                 END $$;
             """)
 
-    def import_formal(self, derived_rows: list) -> dict:
+    def import_formal(self, derived_rows: list, *, transaction=None) -> dict:
         """將推導後的資料寫入 tags 正式表"""
         log.info(f"[import_formal] 開始寫入，共 {len(derived_rows)} 筆")
         if not derived_rows:
@@ -1030,7 +1032,7 @@ class PGClient:
         new_tagnames = []   # 本次「新插入」（非更新）的 tagname，供回滾時只刪這些
 
         try:
-            with self._get_conn() as conn:
+            with (self._get_conn() if transaction is None else nullcontext(transaction)) as conn:
                 self._ensure_formal_table(conn)
                 log.info("[import_formal] 正式表 tags 已確認存在")
                 with conn.cursor() as cur:
@@ -1204,7 +1206,7 @@ class PGClient:
     # Job 設定在 WebUI DB。token_enc 僅限發出 Reload 時讀取。
     def get_collector_jobs(self):
         with self._get_conn() as conn, conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("""SELECT id, job_name, endpoint_id, reload_url, role, enabled,
+            cur.execute("""SELECT id, job_name, endpoint_id, db_type, reload_url, role, enabled,
                                   description, revision FROM collector_job ORDER BY endpoint_id, id""")
             return [dict(row) for row in cur.fetchall()]
 
@@ -1214,21 +1216,22 @@ class PGClient:
             return cur.fetchone()
 
     def save_collector_job(self, job_id, fields, token_enc):
-        values = {**fields, "id": job_id, "token_enc": token_enc}
+        # 舊版呼叫端沒有 db_type，更新時保留原設定。
+        values = {"db_type": None, **fields, "id": job_id, "token_enc": token_enc}
         with self._get_conn() as conn, conn.cursor() as cur:
             if job_id is None:
                 cur.execute("""
                     INSERT INTO collector_job
-                        (job_name, endpoint_id, reload_url, token_enc, role, enabled, description)
+                        (job_name, endpoint_id, reload_url, token_enc, role, enabled, description, db_type)
                     VALUES (%(job_name)s, %(endpoint_id)s, %(reload_url)s, %(token_enc)s,
-                            %(role)s, %(enabled)s, %(description)s) RETURNING id
+                            %(role)s, %(enabled)s, %(description)s, COALESCE(%(db_type)s, 'auto')) RETURNING id
                 """, values)
             else:
                 cur.execute("""
                     UPDATE collector_job SET job_name=%(job_name)s, endpoint_id=%(endpoint_id)s,
                         reload_url=%(reload_url)s, token_enc=COALESCE(%(token_enc)s, token_enc),
                         role=%(role)s, enabled=%(enabled)s, description=%(description)s,
-                        revision=revision+1
+                        db_type=COALESCE(%(db_type)s, db_type), revision=revision+1
                     WHERE id=%(id)s AND (reload_url=%(reload_url)s OR %(token_enc)s IS NOT NULL)
                     RETURNING id
                 """, values)
@@ -1241,12 +1244,31 @@ class PGClient:
             return cur.rowcount > 0
 
     def read_collector_endpoints(self, targets):
-        """僅查詢外部對照表，不在 Collector DB 新建或修正對照。"""
+        """以完整名查詢。外部對照有前後空白視為無效，即使另有正常列也不得略過。"""
         with self._get_collector_conn() as conn, conn.cursor() as cur:
             cur.execute("""
-                SELECT DISTINCT lower(btrim(target_table)), btrim(endpoint_id)
-                FROM table_endpoint_map WHERE lower(btrim(target_table)) = ANY(%s)
+                SELECT DISTINCT target_table, endpoint_id
+                FROM table_endpoint_map
+                WHERE lower(regexp_replace(target_table, '^[[:space:]]+|[[:space:]]+$', '', 'g')) = ANY(%s)
             """, (list(targets),))
+            matches = []
+            for table, endpoint in cur.fetchall():
+                if table != table.strip() or (endpoint and endpoint != endpoint.strip()):
+                    endpoint = None
+                matches.append((table.strip().lower(), endpoint))
+            return matches
+
+    def read_table_candidates(self, base_names):
+        """Step 4 一次找出同名表，連格式有誤的候選也交給預覽核對，保留原文。"""
+        with self._get_collector_conn() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT DISTINCT target_table, endpoint_id
+                FROM table_endpoint_map
+                WHERE lower(regexp_replace(
+                    rtrim(regexp_replace(target_table, '[[:space:]"]', '', 'g'), '.'),
+                    '^.*[.]', '')) = ANY(%s)
+                ORDER BY target_table, endpoint_id
+            """, (list(base_names),))
             return cur.fetchall()
 
     # ── Collector DB 寫入 ──────────────────────────────
@@ -1306,7 +1328,7 @@ class PGClient:
                 END $$;
             """)
 
-    def import_collector_tags(self, rows: list) -> dict:
+    def import_collector_tags(self, rows: list, *, transaction=None) -> dict:
         """將推導後的資料寫入 Collector DB 的 tags 表"""
         log.info(f"[import_collector] 開始寫入 Collector tags，共 {len(rows)} 筆")
         if not rows:
@@ -1315,7 +1337,7 @@ class PGClient:
         inserted = 0
         errors = []
 
-        with self._get_collector_conn() as conn:
+        with (self._get_collector_conn() if transaction is None else nullcontext(transaction)) as conn:
             self._ensure_collector_tags_table(conn)
 
             # Collector 的 tags 表可能由外部系統預先建立（例如 enable 為 smallint 而非 boolean），
@@ -1508,10 +1530,10 @@ class PGClient:
                 return {}
             # 舊表可能尚未有 unit，第一次執行寫入時才會補欄位。
             cur.execute("""
-                SELECT tagname, scan_group, to_jsonb(t)->>'unit'
+                SELECT tagname, scan_group, to_jsonb(t)->>'unit', target_table
                 FROM tags t WHERE tagname = ANY(%s)
             """, (names,))
-            return {name: (group, unit) for name, group, unit in cur.fetchall()}
+            return {name: (group, unit, target) for name, group, unit, target in cur.fetchall()}
 
     def derive_pg_fields(self, staging_rows: list) -> list:
         """推導 PG 正式表欄位"""
@@ -1538,22 +1560,14 @@ class PGClient:
             bu = matched_loc["bu"] if matched_loc else ""
             zone = matched_loc["zone"] if matched_loc else ""
 
-            # PG 正式表沿用舊規則。Collector 以 Profile 對照為準，未命中時只建議 Zone 表名。
-            mapped = (base["tabname"] or "").strip()
-            parts = (zone, base["site_prefix"], base["system"])
-            suggested = "_".join(parts) if all(parts) else ""
+            # 正式表只採 Profile 對照。Collector 完整表名由 Step 4 另行核對。
+            mapped = base["tabname"] or ""
             tag_key = "_" + base["tag_name"].upper() + "_"
-            prev_group, prev_unit = previous.get(base["tag_name"], ("", ""))
+            prev_group, prev_unit, prev_table = previous.get(base["tag_name"], ("", "", ""))
             scan_group = (row.get("scan_group") or "").strip() or (prev_group or "").strip()
             unit = (row.get("unit") or "").strip() or (prev_unit or "").strip()
             if not unit:
                 unit = next((m["unit"] for m in units if f"_{m['keyword']}_" in tag_key), "")
-            tabname = mapped
-            if not tabname:
-                if base["driver_type"].upper() == "IFIX":
-                    tabname = f"{zone}_{base['site_prefix']}_{base['system']}" if zone else ""
-                else:
-                    tabname = f"{bu}_{base['site_prefix']}_{base['system']}" if bu else ""
 
             results.append({
                 "id": row.get("id"),
@@ -1562,7 +1576,7 @@ class PGClient:
                 "node_name": row.get("scada_node_name", ""),
                 "driver_type": base["driver_type"],
                 "address": row.get("io_address", ""),
-                "tabname": tabname,
+                "tabname": mapped,
                 "zone": zone,
                 "bu": bu,
                 "site": site,
@@ -1574,8 +1588,9 @@ class PGClient:
                 "scan_group": scan_group.lower() or "high_freq",
                 "unit": unit,
                 "profile_name": base["tb_type"],
-                "target_table": mapped or suggested,
-                "target_source": "mapping" if mapped else ("suggestion" if suggested else "missing"),
+                "previous_target": prev_table or "",
+                "target_table": "",
+                "target_source": "mapping" if mapped.strip() else "missing",
                 "tag_address": job_address,
             })
         return results

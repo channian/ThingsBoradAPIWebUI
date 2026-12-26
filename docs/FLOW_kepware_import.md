@@ -11,7 +11,7 @@
 
 ## 0. 總覽
 
-Step 3～5 要先推導。送出時帶推導回傳的完整列 ID 與 `preview_token`。Step 4 啟用 Collector 時另帶與最終目標表相符的 `routes_token`。新增的 pending 不會併入本批，已預覽資料或目的地變更時回 409，需重新核對。KIS 回應的預覽過期與下表中的 Gateway 建點衝突屬不同階段。
+Step 3～5 要先推導。送出時帶推導回傳的完整列 ID 與 `preview_token`。Step 4 啟用 Collector 時另帶同一次 `/api/pg/derive/pg` 的 `routes_token`。切換已核對的候選保留兩個憑證，切勿用 `/api/collector/routes` 的憑證代替。新增的 pending 不會併入本批，已預覽資料或目的地變更時回 409，需重新核對。KIS 回應的預覽過期與下表中的 Gateway 建點衝突屬不同階段。
 
 ```
 CSV 檔案
@@ -20,12 +20,12 @@ CSV 檔案
 upload_id
   │ ② POST /api/pg/staging/import  → 寫入暫存表 scada_tag_config
   ▼
-暫存表（三個獨立狀態欄：tb_status / pg_status / scale_status，皆預設 pending）
+暫存表（三個主狀態 tb_status / pg_status / scale_status，另有 formal_status / collector_status）
   ├─ ③ /api/kw/derive（預覽）  → /api/kw/execute      建 Kepware group+tag → tb_status=done
   ├─ ④ /api/pg/derive/pg（預覽）→ /api/pg/execute/pg   寫 PG 正式表 + Collector → pg_status=done
   └─ ⑤ /api/pg/derive/scale（預覽）→ /api/pg/execute/scale  設 Kepware Scale → scale_status=done
   ▼
-⑥ POST /api/collector/reload → 通知 Collector 重新載入
+⑥ POST /api/collector/routes → 核對待辦 → POST /api/collector/reload → 成功後結清確認過的事件
 ```
 
 **三個狀態欄彼此獨立、沒有前後 gating**——程式不會阻止在未建點（`tb_status=pending`）時直接跑 Step 4 或 5，順序由使用者/呼叫端自行保證。<br>（Step 5 推導會回傳 `not_built_count` 並在畫面提示，但**刻意不阻擋**，因為「Kepware 上已手動建好點位」是合法用法。）
@@ -208,9 +208,9 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 
 ---
 
-## ④ PG 正式表 + Collector `POST /api/pg/execute/pg`（`main.py:1642`）· **同步**
+## ④ TagSystem 與 Collector 點位同步 `POST /api/pg/execute/pg`
 
-### 4-1. 推導 `derive_pg_fields`（`pg_client.py:1163`）
+### 4-1. 推導 `PGClient.derive_pg_fields`
 
 | 正式表欄位 | 來源 |
 |-----------|------|
@@ -219,7 +219,7 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 | **`node_name`** | 暫存表 **`scada_node_name` 原值**（實際資料無底線，與推導值相同——見「已確認不成立」#4） |
 | `driver_type` | `base.driver_type` |
 | **`address`** | 暫存表 **`io_address` 原值**（**刻意**不帶 `ns=2;s=` 前綴，見下方「已確認為刻意設計」） |
-| `tabname` → 寫入欄位 `tablename` | `base.tabname` → 若空：IFIX `{zone}_{site_prefix}_{system}`、非 IFIX `{bu}_{site_prefix}_{system}`（對應值為空則整體為空字串） |
+| `tabname` → 寫入欄位 `tablename` | 使用 `tb_device_profile.description` 的表名原文，包含已指定的 Schema。查無對照即阻擋，僅啟用 TagSystem 時亦同 |
 | `zone` / `bu` | `location_config` 比對結果 |
 | `site` | 暫存表 `site` 原值 |
 | `floor` / `system` | `base.floor` / `base.system` |
@@ -227,19 +227,25 @@ group_auto_create = dev_exists and not grp_exists and bool(grp)
 | `department` | 用 `data_owner` 查 `ownership_config` |
 | `data_type` | **固定字串 `"float"`** |
 
-若啟用 Collector，Step 4 另預覽 Job 地址、群組、單位和目標表。目標表查無對照會立即提醒。送出前須確認建議值或手動填寫。空白目標表、無效群組和未確認的建議都會在寫入正式表前被擋下。
+**表名與 Job 核對**　`app/pg_sync.py` 在推導及執行時都呼叫 `app/table_mapping.py` 的 `plan`。將各列 `mapping_key` 連到 `mapping_groups`。以不區分大小寫的 Profile 表名分組，缺對照者按 Profile 列出。`unmapped_count` 只計算缺少表名對照的點位，仍須查看其餘組別的 `warning`。
 
-### 4-2. 寫正式表 `import_formal`（`pg_client.py:811`）
+1. 核對 TagSystem 管理資料。查無對照時先到設定補齊 Profile，請勿以 BU、Zone 或手動輸入的臨時表名替代。
+2. 啟用 Collector 時以基礎表名批次查詢外部 `table_endpoint_map`。假設 Profile 為 `Zone6_K61_PMS`，外部對照為 `zone6_k61_pms` 與 `FACTORY.ZONE6_K61_PMS`，前者產生 PostgreSQL 候選 `Zone6_K61_PMS`，後者產生 Oracle 候選 `FACTORY.ZONE6_K61_PMS`。若 Profile 已指定 `FACTORY.Zone6_K61_PMS`，只能選該完整名，正式表仍使用 Profile 原文。
+3. 兩種 Job 共用 Collector `tags`。`db_type=auto` 依表名格式判定目的地，明確指定 `postgresql` 或 `oracle` 時須匹配。未對應、對照含多餘空白、格式錯誤、同完整名對應多個 Endpoint、同批 Endpoint 混用兩種資料庫或無啟用中的 Primary，均會阻擋整批。不可剔除異常候選後自動改投其他 Job。
+4. 唯一有效的候選自動帶入，多個候選時由工程師整組選一個。跨 Profile、跨 Schema 組若基礎表名相同，本批仍只能選同一個目的地。僅更新預覽的點位，沒有雙寫或全表搬移。移轉既有訂閱時確認 `previous_target` 的路由仍可解析。
+5. 執行前核對兩個預覽憑證與完整 ID 集合。候選、對應 Job 版本、原訂閱或推導欄位變更時請重新推導。目標表不在候選、群組無效或 Job 地址缺失時，先修正再寫入。
 
-- `_ensure_formal_table`（`pg_client.py:763`）：`CREATE TABLE IF NOT EXISTS tags` + 同步 `tag_id` sequence（避免衝突）+ 補 `system` 欄位
+### 4-2. 寫正式表 `PGClient.import_formal`
+
+- `_ensure_formal_table`：`CREATE TABLE IF NOT EXISTS tags` + 同步 `tag_id` sequence（避免衝突）+ 補 `system` 欄位
 - 逐筆 `INSERT ... ON CONFLICT (tagname) DO UPDATE`（**會更新**，與暫存表的 DO NOTHING 相反），更新除 `tagname`/`created_date` 外所有欄 + `updated_date=NOW()`
 - `tagname` 空 → 跳過計入 skipped
-- 先 SELECT 本批已存在的 tagname，記錄 `new_tagnames`（本次真正新插入者），供回滾只刪這些
+- 先 SELECT 本批已存在的 tagname，記錄 `new_tagnames`，供辨識本次新增的列
 - **正式表沒有 `project_name` 欄位**——該欄只存在暫存表
 
 ### 4-3. 寫 Collector（僅當 `COLLECTOR_DB_DATABASE` 有設）
 
-Collector 是**同主機、不同 database**。排除正式表已出錯的 tagname 後，逐筆寫入 `import_collector_tags`（`pg_client.py:1038`）：
+Collector 是**同主機、不同 database**。排除正式表已出錯的 tagname 後，逐筆寫入 `PGClient.import_collector_tags`。
 
 | Collector 欄位 | 來源 |
 |---------------|------|
@@ -249,23 +255,26 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 | `unit` | 手動填寫 → CSV → 既有 Job → `collector_unit_map` 的 Tag 關鍵字對照。未命中可留空 |
 | `description` | 暫存表描述 |
 | `enable` | 固定 `True`，但**依 `information_schema` 查到的實際欄位型別轉換**（`smallint` → `1`/`0`；`boolean` → 原樣） |
-| `target_table` | 優先使用 `tb_device_profile.description`，未命中時僅建議 `{zone}_{site_prefix}_{system}`。使用者可調整，當次手動填入不影響正式表的 `tablename` |
+| `target_table` | 使用整組選定的 `options[].target_table`，PG 用裸名，Oracle 用含 Schema 完整表名 |
 
 - `INSERT ... ON CONFLICT (tagname) DO UPDATE`
 - **逐筆 SAVEPOINT**：單筆失敗只回滾該筆，不會造成 `current transaction is aborted` 連環失敗
 - 表若由外部系統預先建立，`CREATE TABLE IF NOT EXISTS` **不生效**——這正是 `enable` 需依實際型別轉換的原因（正式環境為 `smallint`）
 
-### 4-4. 回滾與狀態
+### 4-4. 部分失敗與續作
 
-| 情況 | 行為 |
-|------|------|
-| Collector **整支拋例外** | 刪除本次 `new_tagnames` 對應的正式表資料（**不誤刪原本就存在、只是被 update 的列**）→ 回 500 |
-| Collector **逐筆失敗（不拋例外）** | **不觸發回滾**；該 tagname 併入 `error_tagnames`，**其 `pg_status` 維持 pending 可重跑**，回應 message 明示 |
+| 情況 | `formal_status` | `collector_status` | `pg_status` | 下一步 |
+|---|---|---|---|---|
+| 正式表單筆失敗 | failed | pending | pending | 修正並重新推導，這筆不送 Collector |
+| 正式表成功，訂閱失敗 | done | failed | pending | 重新推導並核對正式表內容，無變更時只重試 Collector |
+| 兩庫都成功 | done | done | done | 查看 Step 6 的重載待辦 |
+| 只寫正式表且完成 | done | skip | done | 無本批重載待辦 |
+| 升級前已完成的點 | done | unknown | done | 不推測舊訂閱狀態，也不補發待辦 |
 
-- `success_ids = [d["id"] for d in derived if d["tagname"] not in error_tagnames]` → `pg_status=done`
-- 寫 `activity_log`（action `execute_pg`）；前端 Step 4 顯示正式表/Collector 失敗明細（各前 10 筆）
-
-> ⚠️ **兩階段風險**：兩個 DB 無分散式交易。補償 DELETE 本身可能失敗（只記 log）；被 update 的既有列其舊值不會還原；極端情況兩庫可能不一致。
+- API 同步回傳。HTTP 200 仍要看 `errors` 與 `collector_errors`。`formal_reused` 顯示沿用筆數。續作會比對正式表的實際值，內容改變或已刪除時重新寫入。
+- 正式表交易失敗時停止，不再寫入 Collector。Collector 整批未確認時可回 500，保留成功的 TagSystem 列。兩庫各自提交，若在提交與進度回寫之間中斷，人工核對兩庫及原、新 Job 的重載狀態後重新推導。
+- 本次 Collector 完成的列按 Job、Endpoint 和目標表記錄待辦。若轉到另一支 Job，原訂閱所屬的 Job 也須重載。`collector_targets` 僅統計本次成功訂閱的表名，不等於全部待辦。
+- 主庫啟動遷移 `003_collector_job_db_type.sql` 及 `004_pg_sync.sql` 提供 Job 類型、兩庫進度欄位和 `collector_reload_pending`。不修改外部的 `table_endpoint_map`。
 
 ---
 
@@ -299,8 +308,9 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 - `GET /api/collector/test`：連 Collector DB 回 `version()`
 - WebUI 主庫 `collector_job` 儲存各支 Job 設定，Token 使用 `KW_ENCRYPT_KEY` 加密。管理員維護，operator 也能查詢和重載。
 - `target_table` → Collector DB 唯讀 `table_endpoint_map` → `endpoint_id` → 啟用中的 Primary Job。表名只在查詢時忽略大小寫，無法唯一對應時提示。Endpoint ID 取自各支 Job 的 .env，與 Gateway 主鍵分開。
-- Step 6 依本頁最近一次成功寫入的點位預選 Job。每支只送一次，需按鈕確認，失敗可單獨重試。沒有匯入紀錄也能手動選取。網頁重整清空上次統計。
-- 「設定 → Collector Job 管理」的「測試 Reload」會在確認後重載指定 Primary 的全部訂閱。與 Step 6 的結果分開顯示，亦不會推進下架。
+- `POST /api/collector/routes` 傳入 `{"targets":[]}` 即可查主庫共用待辦，涵蓋其他操作人員及不同批次。`pending_targets` 依完整表名累計異動點次。路由已改指其他 Endpoint 或 Job 時保留待辦並列在 `pending_warnings`，先請管理員核對。重新整理網頁、清空暫存或刪除 Job 設定都不清除待辦。
+- Step 6 核對各 Job 後逐支手動重載。以 `pending_versions` 中該 Job 的值作為 `pending_version`。清單已改變回 409，請刷新並重新確認。成功只結清送出前核對的事件，期間新增的仍待處理。失敗可單獨重試。省略待辦憑證仍可手動 Reload，但不結清待辦。
+- 「設定 → Collector Job 管理」的「測試 Reload」會在確認後重載指定 Primary 的全部訂閱。測試與同步下架不結清 Step 6 待辦，管理頁測試也不推進下架。
 - `COLLECTOR_USE_PROXY=false` 預設直連。需要代理時設為 true，搭配部署環境的 Proxy 與 NO_PROXY。管理員在「操作日誌 → 只看 Reload」核對來源與實際選用的 DIRECT 或 PROXY。
 - `POST /api/collector/reload` 帶 job_id、revision，後端向選定的 Job POST，使用 X-Reload-Token，無 body，逾時 30 秒。結果寫入操作日誌。上游失敗回 502 並附原始 HTTP 狀態碼，完整規格見 [API_SCHEMA](../API_SCHEMA.md)。
 
@@ -310,6 +320,7 @@ Collector 是**同主機、不同 database**。排除正式表已出錯的 tagna
 
 - 使用原始 Tag Name 和 Kepware 路徑，接受 `Channel.Device.Group` 或舊連字號格式。預演會核對 Collector 的完整 `tag_address`、`target_table`、Endpoint、Primary Job 與正式表的資料列版本。WebUI 會略過兩庫都無資料且沒有續作紀錄的點位。
 - 預演會查同名正式列的 Site 與 Zone。Channel 重名時用 Site、其次 Zone 對應到候選台，無法確認時停止。操作人員確認後，所有相關 Gateway 要先讀回各點且名稱相符，整批通過後才刪除 Collector DB 的 `tags` 訂閱。交易提交後按 Job 合併 Reload，再刪除對應的 Kepware Tag，最後刪除 PG 正式表的原始資料列。保留暫存列及歷史採集值。
+- **最後一筆訂閱保護**　預演與解除訂閱前按 Endpoint 核對，排除本批將移除的點後，每個受影響的 Endpoint 須至少保留一個啟用點位。正式刪除交易按固定順序取得 Endpoint 鎖並鎖住保留列。若清單會變空，Reload 可能保留舊 Session，整批停止，請管理員先確認停用及解除訂閱方式。
 - 主庫 `tag_delete_pending` 記錄下一個步驟。取消無法撤銷已提交的資料庫變動，已移除的訂閱仍會觸發 Reload。失敗或中斷後重新上傳原檔、預演及確認。等待下架期間禁止用相同 Tag 重新建點或寫入正式表。
 - Reload 失敗時該 Job 的 Kepware 點與正式列保留。若只剩正式表清除失敗，續作不呼叫 Reload 或 Kepware。已重新建立的訂閱、正式資料版本或 Endpoint 與紀錄不符時停止，需人工核對。詳見 [API 契約](../API_SCHEMA.md)。
 

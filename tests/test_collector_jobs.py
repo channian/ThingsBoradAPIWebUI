@@ -75,8 +75,9 @@ def test_preview_overrides_and_successful_targets(api_client):
     a = create(api_client)
     b = create(api_client, endpoint="kep178")
     main.pg_client.upsert_tb_profile("CH1-DEV1-2F-CHS", "Zone1_K3B_PMS")
+    main.pg_client.upsert_tb_profile("CH2-DEV1-2F-CHS", "Zone8_K88_PMS")
     for i in range(3):
-        seed_kw_row(f"T{i}")
+        seed_kw_row(f"T{i}", "CH2" if i else "CH1")
     preview = api_client.post("/api/pg/derive/pg", json={}, headers=OP).json()
     assert preview["collector_routes"]["zone1_k3b_pms"]["job_id"] == a
     # 模擬 Collector 只拒絕最後一筆
@@ -85,11 +86,10 @@ def test_preview_overrides_and_successful_targets(api_client):
     fields = {r["id"]: dict(scan_group="high_freq", unit="",
               target_table="Zone8_K88_PMS" if r["tagname"] != "T0" else r["target_table"])
               for r in preview["data"]}
-    routes = api_client.post(ROUTES, headers=OP, json={"targets": [v["target_table"] for v in fields.values()]})
     result = api_client.post("/api/pg/execute/pg", headers=OP,
                              json={"ids": list(fields), "collector": fields,
                                    "preview_token": preview["preview_token"],
-                                   "routes_token": routes.json()["routes_token"]}).json()
+                                   "routes_token": preview["routes_token"]}).json()
     assert result["collector_inserted"] == 2
     assert result["collector_targets"] == {"Zone1_K3B_PMS": 1, "Zone8_K88_PMS": 1}
     routes = api_client.post(ROUTES, headers=OP, json={"targets": [

@@ -154,3 +154,16 @@ def calls_of(state, kind="create_tag_calls"):
     """假 Kepware 狀態上某種呼叫的 tag 名稱清單（依呼叫順序）。"""
     key = "tag_name"
     return [c[key] for c in getattr(state, kind)]
+
+
+def seed_destination(client, *names):
+    """為需要實際寫入的案例建立單一合法 PG Job 和完整表名對照。"""
+    from app import main
+    with main.pg_client._get_collector_conn() as conn, conn.cursor() as cur:
+        cur.execute("CREATE TABLE table_endpoint_map(target_table text, endpoint_id text)")
+        cur.executemany("INSERT INTO table_endpoint_map VALUES (%s,'testpg')", [(name,) for name in names])
+    response = client.post("/api/collector/jobs", headers=auth("admin"), json={
+        "job_name": "測試 PG", "db_type": "postgresql", "endpoint_id": "testpg",
+        "reload_url": "http://testpg.invalid/reload", "token": "test-only"})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]

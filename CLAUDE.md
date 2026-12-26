@@ -14,7 +14,7 @@ The 6-step import flow: **CSV Upload → Staging → Kepware 建點 (Tag Creatio
 
 ## Step 3～5 預覽與重複點處理
 
-- `app/import_preview.py` 核對登入使用者、作業類型、推導結果與目的地。KIS 的三個執行 API 都必須先推導，回送完整 `ids`、`preview_token`。Step 4 啟用 Collector 時另核對 `routes_token`。調整目標表後只刷新 routes_token。簽章金鑰在程序啟動時建立，沿用單程序部署。重啟後請重新推導。
+- `app/import_preview.py` 核對登入使用者、作業類型、推導結果與目的地。KIS 的三個執行 API 都必須先推導，回送完整 `ids`、`preview_token`。Step 4 啟用 Collector 時，須使用同一次 `/api/pg/derive/pg` 的兩個憑證。`routes_token` 涵蓋整組候選、Job 版本及舊路由。切換候選沿用原憑證，`/api/collector/routes` 無法替代 Step 4 推導。簽章金鑰在程序啟動時建立，沿用單程序部署。重啟後請重新推導。
 - 暫存表同名略過，正式表與 Collector 以 tagname 更新。Step 3 無逐點 GET。Tag 建立衝突時只停該台在本次任務的後續列，分台狀態為 `conflict`，摘要加上 `conflicts`。衝突列與未送出列維持 pending。群組建立衝突仍回查，避免把兩者混用。
 - 直接測試未預覽的請求請使用 TestClient。流程測試的 `tests/exec_helpers.py` 會先呼叫推導取得實際憑證，預覽一致性的回歸案例見 `tests/test_import_preview.py`。
 
@@ -53,14 +53,17 @@ PostgreSQL              Kepware API Gateway        Collector
 | Module | Role |
 |--------|------|
 | `app/main.py` | FastAPI routes, request models, CSV parsing, Fernet password crypto, task orchestration |
-| `app/pg_client.py` | All PostgreSQL ops: staging/formal/reference/gateway/structure CRUD, and field derivation (module-level `_derive_base_fields` shared by methods `derive_kw_fields`, `derive_pg_fields`, `derive_scale_fields`) |
+| `app/pg_client.py` | PostgreSQL ops: staging/formal/reference/gateway/structure CRUD, and field derivation (module-level `_derive_base_fields` shared by methods `derive_kw_fields`, `derive_pg_fields`, `derive_scale_fields`) |
 | `app/gateway_router.py` | **Pure-logic** (no DB / FastAPI) Gateway auto-routing: `resolve_gateway`, `group_by_gateway`, `build_channel_index`, `find_unmapped`, `localize_reason`. Callers load the data (channel index, route maps) and pass it in. |
 | `app/gateway_queue.py` | **Pure-logic** per-Gateway FIFO job queue (`GatewayQueue`: `enqueue_many` / `wait_turn` / `release` / `wake` / `position` / `snapshot`) and `gateway_key` (`gw:<id>`, or normalized URL `url:<url>` for manual credentials). Queue head = running, the rest = waiting; cancellable. |
 | `app/gateway_jobs.py` | **Pure-logic** multi-Gateway job runner `run_job(task, parts, worker, queue, blocked=...)`: one request = one `Task` (single `task_id`) = one `PartSpec`/thread per Gateway (different Gateways in parallel, same Gateway FIFO). Builds the summary (`gateways`/`blocked`/`cancelled`/`cancelled_remaining`, plus optional worker-supplied `details` list, concatenated per Gateway with `gateway` filled in) and calls `push_complete` exactly once. Workers must **not** call `push_complete`. |
 | `app/safety.py` | **Pure-logic** safety limits from env vars: `check_batch_size(op, n)` (`KIS_LIMIT_KW_EXECUTE` / `KIS_LIMIT_SCALE` / `KIS_LIMIT_DELETE`, default 10000/10000/2000, `n > limit` rejected; op `"datatype"` reuses `KIS_LIMIT_KW_EXECUTE`) and per-Gateway queue depth (`KIS_LIMIT_QUEUE_PER_GATEWAY`, default 5). |
 | `app/tag_datatype.py` | **Pure-logic** (stdlib only) Kepware `data_type` helpers: `DATA_TYPE_NAMES`/`data_type_label`, `extract_tag_data_type(payload)` (lenient but never guesses: ambiguous/unrecognized → `None`; **field names confirmed against a real GET response**: envelope `{success, message, data:{…, "servermain.TAG_DATA_TYPE": 8, …}}`; `servermain.TAG_SCALING_SCALED_DATA_TYPE` is a different field and is never used — adjust `DATA_TYPE_KEYS`/`WRAPPER_KEYS` if the Gateway changes), `describe_payload_keys`, `diff_tag_payloads` (what else changed after a PUT). |
 | `app/kw_gw_client.py` | Kepware API Gateway wrapper (Bearer auth; channel/device/group listing, tag-group + tag CRUD, `get_tag` (read one tag), `PUT /api/config/tags` for scaling and `set_tag_data_type` (body = channel/device/tag/data_type[/tag_group] only)) |
-| `app/tag_delete.py` | 同步下架。WebUI 先預演再確認，依 Collector 訂閱與正式表版本核對。主庫 `tag_delete_pending` 只保留未完成進度，依序處理 Collector 訂閱、每支 Job 的 Reload、Kepware、正式表。保留暫存與歷史。 |
+| `app/table_mapping.py` | Step 4 按 Profile 表名分組，核對外部完整表名、Endpoint、Job 類型及版本。 |
+| `app/pg_sync.py` | 推導與執行共用的兩庫核對、狀態追蹤及失敗續作。 |
+| `app/collector_jobs.py`、`app/reload_queue.py` | Job 管理、完整表名路由、HTTP Reload 及主庫共用的手動重載待辦。 |
+| `app/tag_delete.py` | 同步下架。WebUI 先預演再確認，依 Collector 訂閱與正式表版本核對。主庫 `tag_delete_pending` 只保留未完成進度，依序處理 Collector 訂閱、每支 Job 的 Reload、Kepware、正式表。預演及刪除前確認每個受影響 Endpoint 至少留一個啟用點位，刪除交易按 Endpoint 加鎖。保留暫存與歷史。 |
 | `app/task_manager.py` | Background task execution — used by all long-running endpoints: `/api/kw/execute` (Step 3), `/api/pg/execute/scale` (Step 5), `/api/kw/delete-batch`, and `/api/kw/datatype-check`. Each returns a `task_id` immediately; callers poll `GET /api/tasks/{task_id}` for progress/result. Progress tracking, batch throttling, 429 retry. Tasks capped at 100 (oldest-completed evicted). |
 | `app/config_manager.py` | `data/config.json` CRUD for dropdown options/defaults/mapping rules — **legacy, not used by the current UI or the Kepware import** (see Key Data Flow). |
 | `app/auth.py` | JWT auth, PBKDF2-SHA256 passwords, role checks (admin/operator/user). |
@@ -106,12 +109,12 @@ These are **not bugs** — they are the main source of confusion when comparing 
   3. `{nodename}-{system}-{floor}-{system}`.
 - **channel / device / tag_groups**: split `tb_type` on `-` → `channel=tp[0]`, `device=tp[1]`, `tag_groups=".".join(tp[2:])`. E.g. `K8CHS-CHS-2F-CHS` → channel `K8CHS`, device `CHS`, groups `2F.CHS`.
 - **Sensor address** for OPC, OPC-UA and IGS uses the CSV I/O ADDRESS with a single `ns=2;s=` prefix. The Channel, Device and Groups are separate placement fields and never modify this address. IFIX-OPC currently follows the IFIX branch with raw I/O address, pending field verification.
-- **Collector Reload** uses `app/collector_jobs.py`. The WebUI DB holds `collector_job` (see `app/migrations/001_collector_job.sql`). Read the Collector DB table `table_endpoint_map` by trimmed, lowercase target name. Match its endpoint_id exactly to an enabled primary. Missing and conflicting rows generate warnings. Never route via Gateway ID. Step 6 preselects Jobs using successful Step 4 counts and requires confirmation. Only an empty Job registry allows the legacy single-service environment settings.
+- **Collector Reload** 透過唯讀 `table_endpoint_map` 查詢完整表名，表名忽略大小寫，Endpoint 精確匹配單一啟用的 Primary。外部欄位前後空白視為無效。僅 Job 清單空白時可手動用單機環境設定。每個成功批次按 Job、Endpoint 和完整表名建立 `collector_reload_pending` 待辦，換至另一支 Job 時也會記錄原 Job。`POST /api/collector/routes` 回傳全站待辦與 `pending_versions`。路由不再吻合的待辦保留且警示。Step 6 手動 Reload 帶該 Job 的 `pending_version`，成功後只結清本次已確認的事件。測試、下架、無待辦憑證或失敗均不結清。
 - **Reload 連線與紀錄** 使用 `COLLECTOR_USE_PROXY=false` 預設直連。啟用後依環境 Proxy 與 NO_PROXY 選路，保留 TLS 信任鏈設定。Step 6、管理頁「測試 Reload」及同步下架共用 `_logged_reload` 和 `send_reload`。管理頁測試需確認，會重載單一啟用中的 Primary，維持 Step 6 結果獨立。日誌沿用 `collector_reload`，不可記錄 Token、代理網址、原始回應或原始例外。
 - **Collector Job** reads `ns=2;s={channel}.{device}.{groups}.{tag_name}` for all drivers. Omit empty groups. Steps 3, 4 and 5 share saved path overrides. Formal PG keeps the raw I/O address.
-- **Collector settings** use CSV, then existing Job values, then `high_freq` for scan group and `collector_unit_map` for unit. The UI can override each field. Profile description supplies the Job target table. Missing mappings require confirmation of the Zone suggestion or manual entry before either write.
+- **Collector 訂閱** 的群組及單位優先取 CSV，再取既有訂閱。群組預設 `high_freq`，單位查 `collector_unit_map`，可逐列調整。PG 與 Oracle Job 共用一份 Collector `tags`，每個 `tagname` 只有一列，不支援本次同表雙寫。
 - **location match** (`location_config` by `site`) → `zone`, `bu`; **ownership** (`ownership_config` by `data_owner`) → `department`.
-- **tablename/tabname**: `tb_device_profile.description` for the matched profile → else IFIX `{zone}_{site_prefix}_{system}` / non-IFIX `{bu}_{site_prefix}_{system}`.
+- **表名核對** 使用 `tb_device_profile.description` 原文作為 TagSystem `tags.tablename`。即使只寫正式表也須有對照，禁止以 BU 或 Zone 自動補值。Collector 的裸名候選沿用 Profile 拼法，Oracle 取對照表中含一層 Schema 的完整原文。Profile 已含 Schema 時只允許完整名。Job 的 `db_type` 可設 `postgresql`、`oracle` 或 `auto`（按完整名判定）。同批 Endpoint 不可混用兩種資料庫。任何候選無效則阻擋，多個有效候選需選一個。同批同一基礎表名跨組仍須選同一目的地，後端逐列比對允許清單。移轉訂閱須核對舊路由。
 
 **Step 3 manual override columns** (`scada_tag_config.kw_channel` / `kw_device` / `kw_tag_groups` / `kw_data_type`): when set on a staging row, both `derive_kw_fields` (Step 3) and `derive_scale_fields` (Step 5) use them in place of the derived channel/device/tag_groups/data_type, so the two steps stay consistent for a given tag. `POST /api/pg/staging/kw-override` is a **partial update** (`model_fields_set`): fields not sent are left untouched; sent values keep their semantics (`channel`/`device` `""` → NULL, `tag_groups` `""` → empty string = device-root override, *not* NULL, `data_type` null/`""` → NULL); sending none of the four → 400.
 
@@ -121,9 +124,9 @@ See **`docs/FLOW_kepware_import.md`** for the full line-referenced spec (data fl
 
 ### Status tracking
 
-Staging table `scada_tag_config` tracks three status columns, each `pending`/`done`/`skip`:
+暫存表 `scada_tag_config` 有三個獨立的主要狀態欄，Step 4 另追蹤兩庫進度。
 - `tb_status` → Step 3 Kepware 建點; set `done` after tag creation.
-- `pg_status` → Step 4 PG formal import; set `done` after write.
+- `pg_status` → Step 4 整體結果。先寫 TagSystem，`formal_status=done` 後才送 Collector。單筆失敗標記該側 `failed`，整體仍為 `pending`。重新推導後比對正式表實際內容，相符才略過已完成的寫入。Collector 失敗時保留成功的正式列，禁止補償刪除。成功時 `collector_status=done`，停用時為 `skip`，此時 `pg_status=done`。Reload 另行確認。
 - `scale_status` → Step 5 Kepware scale config; set `done` after scaling.
 
 ### Multi-Gateway + structure validation
@@ -152,7 +155,7 @@ Staging table `scada_tag_config` tracks three status columns, each `pending`/`do
 - **Collector `tags`** — separate Collector DB (same host, DB name from `COLLECTOR_DB_DATABASE`), auto-created via `_ensure_collector_tags_table`: `tagname`, `tag_address`, `scan_group`, `unit`, `description`, `enable`, `target_table`. The `enable` column's type (boolean vs. smallint) is detected at write time since an externally pre-created Collector DB may use either, and the value is coerced accordingly.
 - **`*_config` / `tb_device_profile` / `kepware_gateway` / `kepware_structure` / `gateway_route_map`** — auto-created via `_ensure_ref_tables`. `gateway_route_map` (`match_type` `site`|`zone`, `match_value`, `gateway_id` → `kepware_gateway` ON DELETE CASCADE, UNIQUE(`match_type`,`match_value`)) must be created after `kepware_gateway`.
 
-All of the above schema migrations run via `PGClient.ensure_schema()` (calls `_ensure_ref_tables` + `_ensure_extra_columns`), which is invoked both on app startup (`on_startup` in `main.py`) and on every `GET /api/pg/test` call.
+啟動與 `GET /api/pg/test` 都呼叫 `PGClient.ensure_schema()`。主庫遷移 `003_collector_job_db_type.sql` 補 `collector_job.db_type`，既有值預設 `auto`。舊客戶端更新未提供此欄時沿用現值。`004_pg_sync.sql` 補兩個進度欄、跨庫中斷用的 `collector_origins` 和 `collector_reload_pending`。歷史 `pg_status=done` 遷移為 `formal_status=done`、`collector_status=unknown`，不推測先前是否啟用 Collector，也不補發 Reload。兩份 `tags` 由各寫入流程建立，外部 `table_endpoint_map` 只讀。
 
 ## Conventions
 

@@ -127,21 +127,25 @@ def test_pg_preview_checks_both_databases_before_writing(pg_preview, change, mon
             assert cur.fetchone() == (0,)
 
 
-def test_pg_manual_edit_refreshes_routes_only(pg_preview, api_client, admin_headers):
+def test_pg_manual_edit_cannot_bypass_profile(pg_preview, api_client, admin_headers):
     payload, fields, submit = pg_preview
     seed_kw_row("LATER")
     fields.update(scan_group="low_freq", unit="kWh", target_table="extra")
-    assert submit().status_code == 409
+    assert submit().status_code == 422
+    original = payload["routes_token"]
     refreshed = api_client.post("/api/collector/routes", headers=admin_headers,
                                 json={"targets": ["extra"]}).json()
     payload["routes_token"] = refreshed["routes_token"]
+    assert submit().status_code == 409
+    payload["routes_token"] = original
+    fields["target_table"] = "Zone1_K3B_PMS"
     result = submit()
     assert result.status_code == 200, result.text
-    assert result.json()["collector_targets"] == {"extra": 1}
+    assert result.json()["collector_targets"] == {"Zone1_K3B_PMS": 1}
     assert status_of("LATER", "pg_status") == "pending"
     with main.pg_client._get_collector_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT target_table, scan_group, unit FROM tags")
-        assert cur.fetchall() == [("extra", "low_freq", "kWh")]
+        assert cur.fetchall() == [("Zone1_K3B_PMS", "low_freq", "kWh")]
 
 
 @pytest.mark.parametrize("path", ["/api/kw/execute", "/api/pg/execute/scale", "/api/pg/execute/pg"])

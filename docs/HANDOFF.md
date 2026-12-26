@@ -1,6 +1,7 @@
 # 交接文件（Handoff）— Kepware 點位管理系統（KIS）
 
-> 本輪 `fix/kis-preview-consistency` 從現場測過的 `11f8dff` 分出。未合入 `53ddbd3` 的 PG 排版，該版面留到 Dashboard 調整。
+> 本輪 `feat/kis-table-mapping` 接續 `432a8af`，包含 Step 4 雙邊表名核對、兩庫續作、Step 6 跨批次待辦和最後一筆訂閱保護。部署需更新 KIS 主庫，見第五節 A。
+> 前一版 `fix/kis-preview-consistency` 從現場測過的 `11f8dff` 分出。未合入 `53ddbd3` 的 PG 排版，該版面留到 Dashboard 調整。
 > 建點現場測試分支為 `fix/kis-step3-field-test`，以 `bcd59bd` 為基礎，未納入 IIS 分支的部署變更。
 > 第二台 Gateway 回報後的修正分支為 `fix/kepware-collector-import`，從 `claude/kepware-web-interface-l3WXm` 的 `7a429b0` 分出。
 > 給接手的模型／工程師：**先讀完「一、先做這些」與「七、必須遵守的工作方式」再動手。**
@@ -10,7 +11,7 @@
 
 ## 一、先做這些（15 分鐘內）
 
-1. **確認 Git 狀態**。本輪 Step 3～5 修正在 `fix/kis-preview-consistency`。預設分支為 `claude/kepware-web-interface-l3WXm`。使用者沒要求就不要開 PR。
+1. **確認 Git 狀態**。本輪功能在 `feat/kis-table-mapping`。預設分支為 `claude/kepware-web-interface-l3WXm`。使用者沒要求就不要開 PR。
 2. **重建測試環境**（容器重建後 `.venv`、資料庫、測試角色都不會保留，已實際驗證下列步驟可得到綠燈基線）：
    ```bash
    cd /home/user/ThingsBoradAPIWebUI
@@ -18,7 +19,7 @@
    pg_ctlcluster 16 main start                     # 容器重啟後 PostgreSQL 一定是停的
    su postgres -c "psql -c \"CREATE ROLE kis_test LOGIN CREATEDB PASSWORD 'kis_test_pw'\""
    su postgres -c "psql -c \"CREATE DATABASE kis_test OWNER kis_test\""
-   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 794 passed
+   .venv/bin/python -B -m pytest -q -p no:warnings   # 期望 834 passed
    ```
 3. **⚠️ 看到「N skipped」就代表資料庫沒起來、DB 測試沒有真的跑**（我在這次工作中因此被騙過好幾次）。`pg_isready` 不通就先起資料庫，再重跑，**不要拿 skipped 當驗證**。
 4. 讀：`CLAUDE.md`（架構、導出規則、所有機制的「為什麼」）→ 本文件 → `docs/PLAN_optimization_roadmap.md` 的 **§八、§九 與最後的「狀態總覽」**。
@@ -34,7 +35,7 @@
 六步驟匯入流程：CSV 上傳 → 暫存 → Kepware 建點 → PG 正式表（+Collector DB）→ Kepware Scale → Collector Reload，另有批次刪除、查詢、IO Mapping。
 （專案曾是 ThingsBoard+Kepware 混合，已改純 Kepware，部分識別字仍帶 `tb_` 前綴，見 CLAUDE.md 的 glossary，**不是 bug**。）
 
-本輪分支共有 32 個測試檔，794 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
+本輪分支共有 34 個測試檔，834 項測試。本次雲端環境使用 `/workspace/.kis-cloud/test.sh` 連到獨立測試用 PostgreSQL。
 
 ---
 
@@ -78,10 +79,20 @@
 
 ### A. 第二台 Gateway 建點成功後的現場回報
 
-#### Step 3～5 預覽核對與 Tag 衝突（待現場驗收）
+#### Step 4 至 Step 6 同步作業（待現場驗收）
 
-- **部署時一起更新前後端並重新整理網頁**。無資料表異動。服務重啟會讓既有預覽失效，先確認無執行中及排隊任務。KIS 直接呼叫端須依 `API_SCHEMA.md` 先推導再執行。未更動外部 Gateway 的 API、同步下架或 Reload。
-- 預覽後再匯入的點留到下一批。已選列若消失、推導內容或實際目的地改變，執行前回 409。手動改目標表只刷新 Job 核對，保留原始 PG 預覽。Step 3、5 批次大小必須是正整數。
+- 使用者確認 TagSystem 只管理點位。PG 與 Oracle Job 共用 Collector 設定表、使用不同 Endpoint ID，Oracle 的完整表名含 Schema。依專案 channian/20190418 的 156b617 核對，沒有變更 Job。每次每張表只選一個目的地，未開放雙寫、備援自動接手或全站改版。
+- 上線前先核對一筆 PG 和 Oracle 既有資料，尤其確認 TagSystem 的 tablename 是否與 Profile description 相符。現場尚未提供 Oracle 完整案例。KIS 保留 Profile 原文，不自行增刪正式表 Schema。Collector 用對照表中的完整名稱。先用只讀推導核對，再經現場授權用一筆測試點驗證。
+- 應用程式需包含 app/migrations 下 001 至 004 SQL。備份 KIS 主庫，確認沒有排隊中或執行中的作業。既有 001、002 部署需按序補 003_collector_job_db_type.sql 與 004_pg_sync.sql。兩者只在 KIS 主庫執行，啟動及 PG 連線測試會自動檢查，權限不足時由遷移帳號先套用。不要在 Collector 設定庫或 Oracle 執行。舊資料不自動重載，留意舊版尚未送出的手動重載需求。前後端一起更新並重新整理，原預覽失效。
+- Step 4 先驗證缺 Profile、缺 Primary、完整名對應多個端點等情形會阻擋兩庫寫入。使用相同表名的多個 Profile 只選一次，核對訂閱群組與單位仍可逐點調整。只看待處理不會縮小送出範圍。選擇後使用同一次推導的兩份憑證。
+- 兩庫分別提交。測試單筆 Collector 失敗時，確認已成功的 TagSystem 記錄保留，重新推導並比對相同內容時只補送 Collector。請保留待續作暫存列。若發生跨庫提交中斷，先核對實際訂閱，續作可能再次更新 Collector。轉移前的 Job 儲存在暫存列的 collector_origins，成功後登記新舊兩邊待辦並清除該欄。
+- 下架或跨 Job 轉出時，來源 Endpoint 將無啟用點會阻擋，因現有 Job 拒絕空清單並保留舊 Session。請管理員確認停用方式，勿為了通過檢查而新增無效點。
+- 驗證環境使用隔離的兩個 PostgreSQL 測試庫、模擬 Gateway 及 Job HTTP。834 項測試連續通過兩輪，另在隔離副本逐一移除六項保護，對應測試均能攔截。用 Chromium 搭配 FastAPI TestClient 實測三點分兩表，兩個 Profile 共選一個 Oracle 完整表名，另一表使用 PG。查詢兩庫確認表名後重新整理，兩個 Job 待辦保留，模擬重載成功後結清。手冊匯入與刪除 CSV 也通過解析驗證。現場 Oracle 寫入、實際訂閱和 Reload 尚待驗收。全站排版、身分與權限整合另議。
+
+#### Step 3～5 預覽核對與 Tag 衝突（前版 432a8af，待現場驗收）
+
+- **部署時一起更新前後端並重新整理網頁**。僅前一版無資料表異動，本輪需升級主庫。服務重啟會讓既有預覽失效，先確認無執行中及排隊任務。KIS 直接呼叫端須依 `API_SCHEMA.md` 先推導再執行。外部 Gateway 的 API 維持不變。
+- 預覽後再匯入的點留到下一批。已選列若消失、推導內容或實際目的地改變，執行前回 409。Step 4 只允許選取該次預覽的候選完整表名。Step 3、5 批次大小必須是正整數。
 - **只停當次任務中衝突的 Gateway**。已經成功的 Tag 仍寫 done，衝突點計失敗，和該台後續未送出的點均保留 pending。其他 Gateway 照常工作，不暫停下一個獨立任務。既有群組及本次預先建立的群組均保留。從任務結果、歷史或管理員的作業失敗日誌核對路徑。先由工程師確認現場點位、地址與型態，再決定如何處理暫存列，避免對同一衝突點盲目重送。Step 4、5 有獨立的待處理狀態，衝突未釐清前請勿直接繼續該點。
 - 建議只用核准的測試點。先推導一筆再新增一筆，執行後確認第二筆仍 pending。另以同名 Channel 變更測試用 Site 對應或覆寫，確認舊預覽被拒。驗證衝突時，A 台用已存在的測試 Tag 加一筆新點，B 台用一筆新點。確認 A 台兩筆都 pending、B 台成功，且日誌指出正確的台與完整路徑。
 - 暫存表仍以 tag_name 去重。跨 100 列分頁的新增數改為合計每頁 RETURNING 的筆數。後續 IO Map、參照表維護與大量匯出列為另外一批。
@@ -139,7 +150,7 @@ Channel 取 SCADA Node Name `K61P1PMS`，Device 取 System `PMS`，群組為 `3F
 
 - 群組可逐筆或整批選 `high_freq`（預設）、`low_freq`。單位可留空。CSV 沒填的欄位先沿用既有 Job，因此啟用 Collector 時預覽也需要讀取 Collector DB。
 - 設定頁可維護單位與目標表對照。啟動時補暫存表 `unit` 並首次建立 `collector_unit_map`，預載 KWH、KW、TEMP、RH。Collector 舊表若缺 `unit`，首次寫入時補欄位。
-- Profile 名稱查 `tb_device_profile.description`。查不到立即提示，僅在 Zone、Tag 首段及 System 齊全時提供建議，例 `Zone6_K61_PMS`。確認或手動填表後才送出。沿用舊 API 且未帶 `collector` 確認值時，缺對照回 422。編輯共用 Profile 會影響正式表的表名，Step 4 當次手動填入只影響 Job。
+- Profile 名稱查 `tb_device_profile.description`。找不到即整批阻擋。KIS 的目的資料庫預設 auto，依表名格式推定，現場請核對並指定實際類型，這不會變更 Job 的設定。
 - 使用者提供的運行中點位 `K61_3F_PMS_NC1_MP108_PM_KWH_LO` 對應 `high_freq`、`KWH`、`Zone6_K61_PMS`。本次以 PostgreSQL 和假 Gateway 驗證，未部署或改寫既有現場點位。
 
 **Step 6 多 Job 設定與驗收**
@@ -157,8 +168,8 @@ Channel 取 SCADA Node Name `K61P1PMS`，Device 取 System `PMS`，群組為 `3F
 
 1. 升級時保留既有 `KW_ENCRYPT_KEY`。WebUI 啟動時在主庫建立 `collector_job`，需包含 `app/migrations/001_collector_job.sql` 和 `002_tag_delete_pending.sql`，後者建立主庫下架進度表。若服務帳號無建表權限，由部署時的遷移帳號事先套用。Collector DB 需要能查詢 `table_endpoint_map(target_table, endpoint_id)`，WebUI 不會改動對照表。
 2. 管理員從「設定 → Collector Job 管理」填寫每支 Job 的實際名稱、對應 .env 中的 endpoint_id、完整 Reload URL、Token。不要推測 IP 對應哪個 Endpoint。每個 Endpoint 只允許一支啟用中的 Primary。Standby 只登記，未實作自動接手。
-3. Step 4 確認 `zone1_k3b_pms → kep179`、`zone8_k88_pms → kep178`。比對表名忽略大小寫與前後空格，寫入 tags 仍用確認過的表名。若同名對應不同 Endpoint 或找不到 Job，會提示且不預選。Endpoint ID 保留大小寫。
-4. Step 6 僅依本頁最近一次 Step 4 成功寫入的表名及數量重新查表，預選相應的 Primary。選取後須按 Reload 並確認。重新整理網頁後請手選。先測一支，再測跨 Job 匯入與重試。管理員可在「設定 → 操作日誌 → 只看 Reload」檢查上游狀態與耗時。不要提供真實 Token。
+3. Step 4 以完整表名核對。表名忽略大小寫，外部對照有多餘空白即阻擋。Endpoint ID 必須完全相符。查無唯一啟用的 Primary Job 時不能送出。
+4. Step 6 依主庫 collector_reload_pending 顯示全系統待辦。重新整理、清空暫存或其他批次寫入後仍保留。請核對後手動送出，僅成功且帶有效 pending_version 的操作會結清該批。管理頁測試、下架 Reload 及失敗均不清除。原對應被移除時保留警告，需管理員核對。
 5. Job 清單為空時才保留舊版單機 .env 的手動呼叫。設定第一支 Job 後舊呼叫端需傳 job_id。建議核對現場回應格式，尤其是空白 HTTP 200，該情況顯示結果未確認，不自動重試。
 
 後續雙 Gateway 驗證可依以下步驟進行。
@@ -230,7 +241,7 @@ P1-4 前端 `_apiFetch` 統一（目前用 monkey-patch `window.fetch`）、P2-2
 ## 八、驗證能力與限制
 
 **可以做的**
-- `pytest`（794 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
+- `pytest`（834 項）：真實 PostgreSQL ＋ 假 Kepware（`tests/fake_kepware.py`，可注入 409/404/429/500、延遲、`threading.Event` 卡點、`get_tag`/`set_tag_data_type` 遠端 tag 表、`put_hook` 模擬 PUT 的副作用、`set_create_response`/`set_scaling_response` 模擬 `not_applied`）。
 - **真實瀏覽器驗證**：沙盒預裝 Chromium（`/opt/pw-browsers/chromium`，**不要執行 `playwright install`**）。做法：另建一個 venv 安裝 playwright（不要動專案的 `.venv`）、在同一個行程內用 uvicorn 啟動 `app.main:app`、把 `KepwareGatewayClient` 換成 `make_fake_kepware_client({URL: state})`、測試庫**只能用 `kis_pytest_ui`**（用完刪除）。
 
 **已經不在了（容器重建時遺失，因為當時放在暫存區、沒進 repo）**
