@@ -4,25 +4,23 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Kep It Simple</title>
-    <link rel="icon" type="image/svg+xml" href="/static/favicon-dark.svg">
-    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-dark-32.png">
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="icon" type="image/svg+xml" href="/static/kis.svg">
     <link rel="stylesheet" href="/static/css/v3.css">
+    <link rel="stylesheet" href="/static/css/theme.css">
+    <link rel="stylesheet" href="/static/css/dashboard.css">
+    <link rel="stylesheet" href="/static/css/settings.css">
+    <link rel="stylesheet" href="/static/css/topology.css">
 </head>
 <body class="v3">
 
-<div id="app">
+<div id="app" v-cloak>
     <!-- ============ Login ============ -->
     <div v-if="!auth.token" class="lv3">
         <div class="lv3-left">
             <span class="lv3-tick tl"></span><span class="lv3-tick tr"></span>
             <span class="lv3-tick bl"></span><span class="lv3-tick br"></span>
             <div class="lv3-brand">
-                <svg viewBox="0 0 64 64" width="50" height="50">
-                    <rect x="2" y="2" width="60" height="60" rx="14" fill="#FFFFFF" stroke="#4FACE5" stroke-opacity="0.7" stroke-width="1.5"/>
-                    <text x="32" y="40" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-weight="800" font-size="17" fill="#353A4C" letter-spacing="-0.01em">KIS</text>
-                    <circle cx="50" cy="50" r="3.6" fill="#367ADF"/>
-                </svg>
+                <img src="/static/kis.svg" width="50" alt="">
                 <div>
                     <h1>Kep It Simple</h1>
                     <div class="sub">Kepware · Tag Management</div>
@@ -42,7 +40,7 @@
             </div>
             <div class="lv3-readout">
                 <div class="rr"><span class="rk">PLATFORM</span><span class="rv">Kepware API Gateway</span></div>
-                <div class="rr"><span class="rk">VERSION</span><span class="rv">KIS v3</span></div>
+                <div class="rr"><span class="rk">VERSION</span><span class="rv">KIS</span></div>
             </div>
         </div>
         <div class="lv3-right">
@@ -51,70 +49,64 @@
                 <h3>登入主控台</h3>
                 <p class="hint">請以您的系統帳號登入以繼續操作。</p>
                 <div class="lf-row">
-                    <label>帳號</label>
-                    <input class="input" v-model="loginForm.username" autocomplete="username">
+                    <label for="login-user">帳號</label>
+                    <input class="input" id="login-user" v-model="loginForm.username" autocomplete="username">
                 </div>
                 <div class="lf-row">
-                    <label>密碼</label>
-                    <input class="input" type="password" v-model="loginForm.password" autocomplete="current-password">
+                    <label for="login-password">密碼</label>
+                    <input class="input" id="login-password" type="password" v-model="loginForm.password" autocomplete="current-password">
                 </div>
                 <div v-if="loginForm.error" class="err">{{ loginForm.error }}</div>
                 <button class="btn btn-primary" type="submit" :disabled="loginForm.busy" style="width:100%">
                     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:15px;height:15px"><path d="M8 1.5L2.5 4v4c0 3 2.5 5.5 5.5 6.5C11 13.5 13.5 11 13.5 8V4L8 1.5z"/></svg>
                     {{ loginForm.busy ? '登入中…' : '登入' }}
                 </button>
-                <div class="lv3-meta">KIS v3 · build 2026.06</div>
+                <div class="lv3-meta">Kepware 點位管理系統</div>
             </form>
         </div>
     </div>
 
     <!-- ============ Main App ============ -->
     <template v-if="auth.token">
-        <!-- Top Bar -->
-        <header class="v3-topbar">
-            <div class="v3-brand">
-                <svg viewBox="0 0 64 64" width="34" height="34">
-                    <rect x="2" y="2" width="60" height="60" rx="14" fill="#2C3040" stroke="#4FACE5" stroke-opacity="0.7" stroke-width="1.5"/>
-                    <text x="32" y="40" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-weight="800" font-size="17" fill="#EAF1FC" letter-spacing="-0.01em">KIS</text>
-                    <circle class="logo-pulse" cx="50" cy="50" r="3.6" fill="#367ADF"/>
-                </svg>
-                <div>
-                    <h1>Kep It Simple</h1>
-                    <div class="sub">Kepware Tag Management · v3</div>
-                </div>
-            </div>
-            <nav class="v3-nav">
-                <button v-for="t in tabs" :key="t.id"
-                    class="v3-nav-item" :class="{ active: activeTab === t.id }"
-                    @click="activeTab = t.id">
-                    <span v-html="t.icon"></span>
-                    <span>{{ t.label }}</span>
+        <header class="kis-mast">
+            <div class="bound">
+                <button class="brand" @click="navigate('home')" aria-label="Kep It Simple 首頁">
+                    <img src="/static/kis.svg" width="38" height="40" alt="">Kep It Simple
                 </button>
-            </nav>
-            <div class="v3-top-right">
-                <span class="v3-conn-pill" :class="{ off: selectedGw?.status !== 'connected' }">
-                    <span class="dot"></span>
-                    KEPWARE GW · {{ selectedGw?.status === 'connected' ? 'ONLINE' : 'OFFLINE' }}
-                </span>
-                <span class="v3-clock">{{ clock }}</span>
-                <div class="v3-user">
-                    <div class="av">{{ (auth.displayName || auth.user || '?')[0].toUpperCase() }}</div>
-                    <span class="nm">{{ auth.displayName || auth.user }}</span>
-                    <button class="icon-btn" title="修改密碼" @click="showPwDialog = true">
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" style="width:14px;height:14px"><circle cx="8" cy="8" r="2.2"/><path d="M8 1v2M8 13v2M3.5 3.5l1.5 1.5M11 11l1.5 1.5M1 8h2M13 8h2M3.5 12.5L5 11M11 5l1.5-1.5"/></svg>
+                <button class="command" aria-label="搜尋點位、頻道或功能" @click="overview.openSearch()" aria-keyshortcuts="/">
+                    <span v-html="icon('search')"></span>搜尋點位、頻道或功能<kbd>/</kbd>
+                </button>
+                <div class="mast-actions">
+                    <button :aria-label="dark ? '切換淺色' : '切換深色'" @click="toggleTheme" v-html="icon(dark?'sun':'moon',20)"></button>
+                    <span class="user-name" :title="auth.displayName || auth.user">
+                        {{ auth.displayName || auth.user }} · {{ auth.role === 'admin' ? '管理員' : canOperate ? '操作員' : '檢視者' }}
+                    </span>
+                    <button aria-label="KIS 助理" title="KIS 助理" :aria-expanded="chat.open" @click="chat.open = !chat.open">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                            <circle cx="9" cy="10" r="0.8" fill="currentColor"/><circle cx="12" cy="10" r="0.8" fill="currentColor"/><circle cx="15" cy="10" r="0.8" fill="currentColor"/>
+                        </svg>
                     </button>
-                    <button class="icon-btn" title="登出" @click="doLogout">
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:14px;height:14px"><path d="M9 3H4v10h5M9 8H14M11 5l3 3-3 3"/></svg>
-                    </button>
+                    <button aria-label="修改密碼" title="修改密碼" @click="showPwDialog = true" v-html="icon('key')"></button>
+                    <button aria-label="登出" title="登出" @click="doLogout" v-html="icon('logout')"></button>
                 </div>
             </div>
         </header>
-
-        <!-- Tab Content -->
-        <main class="v3-main">
+        <nav class="kis-nav" aria-label="主選單">
+            <div class="bound">
+                <button v-for="(t,i) in tabs" :key="t.id" :aria-current="activeTab===t.id || (t.id==='home' && activeTab==='topology')?'page':null"
+                    @click="navigate(t.id)"><span>0{{ i+1 }}</span>{{ t.label }}</button>
+            </div>
+        </nav>
+        <main class="v3-main bound" tabindex="-1">
+            <kis-dashboard ref="overview" :active="activeTab" :can-operate="canOperate"
+                :admin="auth.role === 'admin'" :headers="apiHeaders" :tabs="tabs" :steps="importSteps"
+                :sections="settingsSections" :refs-list="refTables" :types="TASK_TYPE_LABELS"
+                @navigate="navigate" @logs="openTaskLogs"></kis-dashboard>
 
             <!-- ===== Import Tab ===== -->
             <div v-show="activeTab === 'import'" class="v3-tab-panel">
+                <h1>匯入建點</h1>
                 <div class="stepper">
                     <button v-for="(s, i) in importSteps" :key="i"
                         class="step-btn" :class="{ active: importStep === i, done: i < importStep }"
@@ -338,7 +330,7 @@
                             <span v-if="selectedGwId && kwRoute.skipOther" class="vs-chip vs-muted"><span class="d"></span><span>將略過（屬於其他 Gateway）<b>{{ kwRoute.skipOther }}</b> 筆</span></span>
                         </div>
                         <div v-if="kwDerive.data.length && kwRoute.blocked" class="route-guide">
-                            請確認各 Gateway 已同步結構，或到 <button class="link-btn" @click="activeTab = 'settings'">設定 › Gateway 對應表</button> 設定棟別/園區
+                            請確認各 Gateway 已同步結構，或到 <button class="link-btn" @click="openSettings('routes')">設定 › Gateway 對應表</button> 設定棟別/園區
                         </div>
                         <div v-if="kwDerive.data.length" class="tbl-wrap" style="overflow-x:auto">
                             <div style="font-size:11px;color:var(--ink-3);padding:6px 4px 2px;display:flex;align-items:center;gap:6px">
@@ -632,7 +624,7 @@
                             <span v-if="selectedGwId && scaleRoute.skipOther" class="vs-chip vs-muted"><span class="d"></span><span>將略過（屬於其他 Gateway）<b>{{ scaleRoute.skipOther }}</b> 筆</span></span>
                         </div>
                         <div v-if="scaleDerive.data.length && scaleRoute.blocked" class="route-guide">
-                            請確認各 Gateway 已同步結構，或到 <button class="link-btn" @click="activeTab = 'settings'">設定 › Gateway 對應表</button> 設定棟別/園區
+                            請確認各 Gateway 已同步結構，或到 <button class="link-btn" @click="openSettings('routes')">設定 › Gateway 對應表</button> 設定棟別/園區
                         </div>
                         <div v-if="scaleDerive.data.length" class="tbl-wrap">
                             <table>
@@ -671,7 +663,7 @@
                             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:16px;height:16px"><path d="M3 8a5 5 0 018-3.5L13 6M13 3v3h-3M13 8a5 5 0 01-8 3.5L3 10M3 13v-3h3"/></svg>
                             Collector Reload
                         </div></div>
-                        <div style="display:flex;gap:8px;margin-bottom:12px">
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
                             <button class="btn btn-outline" @click="testCollector" :disabled="collectorState.testing">
                                 {{ collectorState.testing ? '測試中…' : '測試 Collector DB' }}
                             </button>
@@ -725,6 +717,7 @@
 
             <!-- ===== Delete Tab ===== -->
             <div v-show="activeTab === 'delete'" class="v3-tab-panel">
+                <h1>批次刪除</h1>
                 <div class="kis-card" style="border-left:3px solid var(--err)">
                     <div class="kis-card-head"><div class="kis-card-title" style="color:var(--err)">
                         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><path d="M3 5h10M6 5V3.5C6 3 6.5 2.5 7 2.5h2c.5 0 1 .5 1 1V5M5 5l.5 8c0 .5.5 1 1 1h3c.5 0 1-.5 1-1L11 5"/></svg>
@@ -827,6 +820,7 @@
 
             <!-- ===== Query Tab ===== -->
             <div v-show="activeTab === 'query'" class="v3-tab-panel">
+                <h1>點位查詢</h1>
                 <!-- 條件過濾器 -->
                 <div class="kis-card" style="margin-bottom:16px">
                     <div class="kis-card-head">
@@ -940,6 +934,7 @@
 
             <!-- ===== IO Mapping Tab ===== -->
             <div v-show="activeTab === 'iomap'" class="v3-tab-panel">
+                <h1>IO Map</h1>
                 <div class="kis-card">
                     <div class="kis-card-head"><div class="kis-card-title">
                         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><circle cx="3.5" cy="4" r="1.5"/><circle cx="3.5" cy="12" r="1.5"/><circle cx="12.5" cy="8" r="1.5"/><path d="M5 4h2.5L11 8M5 12h2.5L11 8"/></svg>
@@ -1059,6 +1054,7 @@
 
             <!-- ===== History Tab ===== -->
             <div v-show="activeTab === 'history'" class="v3-tab-panel">
+                <h1>任務歷史</h1>
                 <div class="kis-card">
                     <div class="kis-card-head">
                         <div class="kis-card-title">
@@ -1095,268 +1091,338 @@
 
             <!-- ===== Settings Tab ===== -->
             <div v-show="activeTab === 'settings'" class="v3-tab-panel">
-                <!-- Gateway Management -->
-                <div class="kis-card">
-                    <div class="kis-card-head">
-                        <div class="kis-card-title">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><path d="M6.5 9.5L9.5 6.5M6 5L4 7a2.5 2.5 0 003.5 3.5L9 9M10 11l2-2a2.5 2.5 0 00-3.5-3.5L7 7"/></svg>
-                            Kepware Gateway 管理
-                        </div>
-                        <button class="btn btn-outline btn-sm" @click="gwForm.show = true; gwForm.editing = null">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:14px;height:14px"><path d="M8 3v10M3 8h10"/></svg>
-                            新增 Gateway
+                <h1>系統設定</h1>
+                <div class="settings-layout">
+                    <aside class="settings-menu" aria-label="設定分類">
+                        <button v-for="item in settingsSections" :key="item.key" type="button"
+                                :aria-current="item.key === settingsSection ? 'page' : null" @click="openSettings(item.key)">
+                            <svg aria-hidden="true" viewBox="0 0 24 24"><path :d="item.path"/></svg>
+                            {{ item.label }}
+                            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
                         </button>
-                    </div>
-                    <div class="tbl-wrap">
-                        <table>
-                            <thead><tr><th>名稱</th><th>URL</th><th>帳號</th><th>Zone</th><th>SSL</th><th>預設</th><th>操作</th></tr></thead>
-                            <tbody>
-                                <tr v-for="g in gwList" :key="g.id">
-                                    <td style="font-weight:600">{{ g.name }}</td>
-                                    <td class="td-mono">{{ g.url }}</td>
-                                    <td>{{ g.username }}</td>
-                                    <td>{{ g.zone || '—' }}</td>
-                                    <td>{{ g.verify_ssl ? '✓' : '✗' }}</td>
-                                    <td>{{ g.is_default ? '★' : '' }}</td>
-                                    <td style="display:flex;gap:4px">
-                                        <button class="btn btn-outline btn-sm" @click="testGw(g.id)">測試</button>
-                                        <button class="btn btn-outline btn-sm" @click="editGw(g)">編輯</button>
-                                        <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteGw(g.id)">刪除</button>
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-
-                <div v-if="canOperate" class="kis-card">
-                    <div class="kis-card-head">
-                        <div class="kis-card-title">Collector Job 管理</div>
-                        <button v-if="auth.role === 'admin'" class="btn btn-outline btn-sm" @click="editJob()" :disabled="jobs.running !== null">新增 Job</button>
-                    </div>
-                    <div class="gw-hint">Endpoint ID 請依各支 Collector Job 的 .env 填寫。每個 Endpoint 只能啟用一支 Primary。測試會實際重載該 Job 的全部訂閱。</div>
-                    <div v-if="jobs.lastTest" class="banner" :class="jobs.lastTest.success ? 'ok' : 'err'" role="status">
-                        <div class="banner-body">
-                            <h4>{{ jobs.lastTest.name }} · {{ jobs.lastTest.message }}</h4>
-                            <p>測試時間 {{ jobs.lastTest.time }}
-                                <span v-if="jobs.lastTest.connection"> · {{ jobs.lastTest.connection }}</span>
-                                <span v-if="jobs.lastTest.http_status"> · HTTP {{ jobs.lastTest.http_status }}</span>
-                                <span v-if="jobs.lastTest.elapsed_ms != null"> · {{ jobs.lastTest.elapsed_ms }} ms</span>
-                                <span v-if="jobs.lastTest.total_tags != null"> · 共 {{ jobs.lastTest.total_tags }} 點</span>
-                            </p>
-                        </div>
-                    </div>
-                    <div v-if="jobs.error" class="banner err">{{ jobs.error }}</div>
-                    <div v-else-if="!jobs.list.length" class="gw-hint">{{ jobs.loading ? '載入中…' : '尚未設定 Collector Job' }}</div>
-                    <div v-else class="tbl-wrap">
-                        <table>
-                            <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>目的資料庫</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th>操作</th></tr></thead>
-                            <tbody><tr v-for="j in jobs.list" :key="j.id">
-                                <td>{{ j.job_name }}</td><td class="td-mono">{{ j.endpoint_id }}</td>
-                                <td>{{ dbLabel(j.db_type || 'auto') }}</td>
-                                <td class="td-mono">{{ j.reload_url }}</td><td>{{ j.role === 'primary' ? 'Primary' : 'Standby' }}</td>
-                                <td><span class="pill" :class="j.enabled ? 'pill-ok' : 'pill-muted'">{{ j.enabled ? '啟用' : '停用' }}</span></td>
-                                <td>{{ j.description }}</td>
-                                <td>
-                                    <div style="display:flex;align-items:center;gap:6px">
-                                        <button v-if="j.enabled && j.role === 'primary'" class="btn btn-outline btn-sm"
-                                                :disabled="jobs.running !== null || jobs.loading || pgDerive.executing || delState.executing"
-                                                @click="reloadCollector(j, true)">{{ jobs.running === j.id ? '重載中…' : '測試 Reload' }}</button>
-                                        <span v-else class="pill pill-muted">不可重載</span>
-                                        <template v-if="auth.role === 'admin'">
-                                            <button class="btn btn-outline btn-sm" :disabled="jobs.running !== null" @click="editJob(j)">編輯</button>
-                                            <button class="btn btn-outline btn-sm" :disabled="jobs.running !== null" style="color:var(--err)" @click="changeJob(j,true)">刪除</button>
+                    </aside>
+                    <div class="settings-workspace">
+                        <template v-if="settingsSection === 'pg'">
+                            <section class="kis-card">
+                                <div class="kis-card-head"><h2 class="kis-card-title">PostgreSQL 連線</h2></div>
+                                <div class="settings-db">
+                                    <div v-for="db in ['main', 'collector']" :key="db">
+                                        <svg aria-hidden="true" viewBox="0 0 48 48">
+                                            <path fill="currentColor" fill-opacity=".13" d="M7 11v25a17 7 0 0 0 34 0V11Z"/>
+                                            <ellipse cx="24" cy="11" rx="17" ry="7"/>
+                                            <ellipse cx="24" cy="11" rx="11" ry="3" fill="currentColor" fill-opacity=".25"/>
+                                            <path d="M7 19a17 7 0 0 0 34 0M7 27a17 7 0 0 0 34 0"/>
+                                            <circle v-for="y in [18,26,34]" :key="y" cx="12" :cy="y" r="1.6" fill="var(--cinnabar)" stroke="none"/>
+                                        </svg>
+                                        <template v-if="db === 'main'">
+                                            <div><strong>KIS 主庫</strong>
+                                                <span role="status" :class="pgConn.status">{{ pgConn.testing ? '測試中…' : pgConn.statusText }}</span>
+                                            </div>
+                                            <button class="btn btn-outline btn-sm" @click="testPgConn" :disabled="pgConn.testing">測試 PG 連線</button>
+                                        </template>
+                                        <template v-else>
+                                            <div><strong>Collector 設定庫</strong>
+                                                <span role="status" :class="collectorState.status">{{ collectorState.testing ? '測試中…' : collectorState.status === 'ok' ? '已連線' : collectorState.message || '尚未測試' }}</span>
+                                            </div>
+                                            <button class="btn btn-outline btn-sm" @click="testCollector" :disabled="collectorState.testing">測試 Collector 連線</button>
                                         </template>
                                     </div>
-                                </td>
-                            </tr></tbody>
-                        </table>
-                    </div>
-                </div>
+                                </div>
+                            </section>
+                            <section class="kis-card">
+                                <div class="kis-card-head">
+                                    <h2 class="kis-card-title">參照表</h2>
+                                    <input class="input settings-search" type="search" v-model="settingsSearch" aria-label="搜尋本表" placeholder="搜尋本表">
+                                </div>
+                                <div class="settings-refs" role="group" aria-label="參照表分類">
+                                    <button v-for="t in refTables" :key="t.key" :aria-pressed="activeRefTable === t.key"
+                                            @click="loadRefTable(t.key)" :disabled="refList.saving">{{ t.label }}</button>
+                                </div>
+                                <div class="settings-toolbar">
+                                    <div aria-live="polite">
+                                        <strong>{{ refTitle }}</strong>
+                                        <span v-if="refList.busy">載入中…</span>
+                                        <span v-else-if="!refList.error">{{ refRows.length }} 筆</span>
+                                    </div>
+                                    <button class="btn btn-outline btn-sm" @click="loadRefTable(activeRefTable)" :disabled="refList.busy || refList.saving">重新載入</button>
+                                    <button class="btn btn-primary btn-sm" v-if="refEditable && !refForm.open" :disabled="refList.busy || !!refList.error" @click="editMapping()">新增對照</button>
+                                </div>
+                                <form v-if="refEditable && refForm.open" class="settings-form" @submit.prevent="saveMapping">
+                                    <label>{{ activeRefTable === 'units' ? 'Tag 關鍵字' : 'Device Profile' }}
+                                        <input class="input" v-model="refForm.key" required :readonly="refForm.editing"
+                                               :placeholder="activeRefTable === 'units' ? '例如 KWH' : '例如 K61P1PMS-PMS-3F-PMS'">
+                                    </label>
+                                    <label>{{ activeRefTable === 'units' ? '單位' : 'TagSystem 目標表' }}
+                                        <input class="input" v-model="refForm.value" required :placeholder="activeRefTable === 'units' ? '例如 kWh' : '例如 Zone6_K61_PMS'">
+                                    </label>
+                                    <button class="btn btn-outline" type="button" :disabled="refList.saving" @click="refForm.open = false">取消</button>
+                                    <button class="btn btn-primary" type="submit" :disabled="refList.saving || !refForm.key.trim() || !refForm.value.trim()">{{ refList.saving ? '儲存中…' : '儲存對照' }}</button>
+                                    <span>相同名稱會更新原對照。修改後請回到 PG Import 重新推導。</span>
+                                </form>
+                                <div v-if="refList.error" class="banner err" role="alert">{{ refList.error }}</div>
+                                <template v-else-if="activeRefTable && !refList.busy">
+                                    <div class="tbl-wrap" v-if="refRows.length">
+                                        <table :aria-label="refTitle">
+                                            <thead><tr>
+                                                <th v-for="col in refTableCols[activeRefTable]" :key="col">{{ refLabels[col] }}</th>
+                                                <th v-if="canOperate">操作</th>
+                                            </tr></thead>
+                                            <tbody>
+                                                <tr v-for="r in refPageRows" :key="r.id">
+                                                    <td class="td-mono" v-for="col in refTableCols[activeRefTable]" :key="col">{{ r[col] }}</td>
+                                                    <td v-if="canOperate">
+                                                        <button v-if="refEditable" class="btn btn-outline btn-sm" :disabled="refList.saving" @click="editMapping(r)">編輯</button>
+                                                        <button class="btn btn-outline btn-sm" style="color:var(--err)" :disabled="refList.saving" @click="deleteRefRow(activeRefTable, r)">刪除</button>
+                                                    </td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    <div v-else class="settings-empty">{{ settingsSearch.trim() ? '查無符合的資料，請調整搜尋條件。' : '目前沒有資料' }}</div>
+                                    <div class="pager" v-if="refPages > 1">
+                                        <button class="btn btn-outline btn-sm" @click="refList.page--" :disabled="refList.page <= 1">上一頁</button>
+                                        <span class="info">第 {{ refList.page }} / {{ refPages }} 頁</span>
+                                        <button class="btn btn-outline btn-sm" @click="refList.page++" :disabled="refList.page >= refPages">下一頁</button>
+                                    </div>
+                                </template>
+                            </section>
+                        </template>
 
-                <!-- Gateway 對應表（棟別/園區 → Gateway） -->
-                <div class="kis-card">
-                    <div class="kis-card-head">
-                        <div class="kis-card-title">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:16px;height:16px"><circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="3.5" r="1.5"/><circle cx="12.5" cy="12.5" r="1.5"/><path d="M5 8h2.5L11 4.5M7.5 8L11 11.5"/></svg>
-                            Gateway 對應表（棟別/園區 → Gateway）
-                        </div>
-                        <button class="btn btn-outline btn-sm" @click="loadRoutes" :disabled="routeMap.loading">{{ routeMap.loading ? '載入中…' : '重新載入' }}</button>
-                    </div>
-                    <div class="gw-hint" style="margin-top:0">
-                        對應表會與各 Gateway 的結構快取交叉檢查，兩者不一致的點位會被擋下、不送出；棟別優先於園區；只有 1 台 Gateway 時不需設定。
-                        <span v-if="gwList.length === 1">（目前只有 1 台 Gateway，不需設定。）</span>
-                    </div>
-                    <div v-if="routeMap.error" class="banner err" style="margin-bottom:12px">{{ routeMap.error }}</div>
-                    <div class="tbl-wrap">
-                        <table>
-                            <thead><tr><th>類型</th><th>值</th><th>對應 Gateway</th><th v-if="auth.role === 'admin'">操作</th></tr></thead>
-                            <tbody>
-                                <tr v-for="r in routeMap.list" :key="r.id">
-                                    <td><span class="pill" :class="r.match_type === 'site' ? 'pill-info' : 'pill-muted'">{{ r.match_type === 'site' ? '棟別 site' : '園區 zone' }}</span></td>
-                                    <td class="td-mono" style="font-weight:600">{{ r.match_value }}</td>
-                                    <td>{{ r.gateway_name }}</td>
-                                    <td v-if="auth.role === 'admin'" style="display:flex;gap:4px">
-                                        <button class="btn btn-outline btn-sm" @click="pickRoute(r.match_type, r.match_value, r.gateway_id)">編輯</button>
-                                        <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteRoute(r)">刪除</button>
-                                    </td>
-                                </tr>
-                                <tr v-if="!routeMap.list.length">
-                                    <td :colspan="auth.role === 'admin' ? 4 : 3" style="text-align:center;color:var(--ink-4)">尚無對應</td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                    <!-- 尚未對應：點一下帶入下方表單 -->
-                    <div class="route-unmapped">
-                        <div class="row">
-                            <span style="min-width:150px">尚未對應的棟別（{{ routeMap.unmappedSites.length }}）</span>
-                            <button v-for="v in routeMap.unmappedSites" :key="'s' + v" class="pill pill-warn chip-btn" :disabled="auth.role !== 'admin'" @click="pickRoute('site', v)" title="帶入新增表單">{{ v }}</button>
-                            <span v-if="!routeMap.unmappedSites.length" style="color:var(--ink-4)">（無）</span>
-                        </div>
-                        <div class="row">
-                            <span style="min-width:150px">尚未對應的園區（{{ routeMap.unmappedZones.length }}）</span>
-                            <button v-for="v in routeMap.unmappedZones" :key="'z' + v" class="pill pill-warn chip-btn" :disabled="auth.role !== 'admin'" @click="pickRoute('zone', v)" title="帶入新增表單">{{ v }}</button>
-                            <span v-if="!routeMap.unmappedZones.length" style="color:var(--ink-4)">（無）</span>
-                        </div>
-                    </div>
-                    <!-- 新增 / 修改（僅 admin） -->
-                    <div v-if="auth.role === 'admin'" class="route-form">
-                        <div class="lf-row">
-                            <label>類型</label>
-                            <select class="select" v-model="routeMap.form.type">
-                                <option value="site">棟別 site</option>
-                                <option value="zone">園區 zone</option>
-                            </select>
-                        </div>
-                        <div class="lf-row grow">
-                            <label>值</label>
-                            <input class="input" ref="routeValueInput" v-model="routeMap.form.value" :list="'route-values-' + routeMap.form.type"
-                                   :placeholder="routeMap.form.type === 'site' ? '例: K18' : '例: A'" @keyup.enter="saveRoute">
-                            <datalist id="route-values-site"><option v-for="v in routeMap.unmappedSites" :key="v" :value="v"></option></datalist>
-                            <datalist id="route-values-zone"><option v-for="v in routeMap.unmappedZones" :key="v" :value="v"></option></datalist>
-                        </div>
-                        <div class="lf-row">
-                            <label>對應 Gateway</label>
-                            <select class="select" v-model="routeMap.form.gatewayId">
-                                <option :value="null">-- 選擇 Gateway --</option>
-                                <option v-for="g in gwList" :key="g.id" :value="g.id">{{ g.name }}</option>
-                            </select>
-                        </div>
-                        <button class="btn btn-primary" @click="saveRoute" :disabled="routeMap.saving">{{ routeMap.saving ? '儲存中…' : '儲存對應' }}</button>
-                        <div style="flex-basis:100%;font-size:12px;color:var(--ink-3)">同類型＋值已存在時會更新為新選的 Gateway。</div>
-                    </div>
-                    <div v-if="routeMap.formError" class="banner err" style="margin-top:10px;margin-bottom:0">{{ routeMap.formError }}</div>
-                    <div v-if="auth.role !== 'admin'" class="gw-hint" style="margin:10px 0 0">僅管理員（admin）可新增、修改或刪除對應。</div>
-                </div>
+                        <!-- Gateway Management -->
+                        <section v-if="settingsSection === 'gateways'" class="kis-card">
+                            <div class="kis-card-head">
+                                <div class="kis-card-title">
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><path d="M6.5 9.5L9.5 6.5M6 5L4 7a2.5 2.5 0 003.5 3.5L9 9M10 11l2-2a2.5 2.5 0 00-3.5-3.5L7 7"/></svg>
+                                    Kepware Gateway 管理
+                                </div>
+                                <input class="input settings-search" type="search" v-model="settingsSearch" aria-label="搜尋 Gateway" placeholder="搜尋名稱、帳號或園區">
+                                <button class="btn btn-primary btn-sm" v-if="auth.role === 'admin'" @click="clearGatewayForm(); gwForm.show = true">
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="width:14px;height:14px"><path d="M8 3v10M3 8h10"/></svg>
+                                    新增 Gateway
+                                </button>
+                            </div>
+                            <div class="tbl-wrap">
+                                <table>
+                                    <thead><tr><th>名稱</th><th>URL</th><th>帳號</th><th>Zone</th><th>SSL</th><th>預設</th><th>操作</th></tr></thead>
+                                    <tbody>
+                                        <tr v-for="g in visibleGateways" :key="g.id">
+                                            <td style="font-weight:600">{{ g.name }}</td>
+                                            <td class="td-mono">{{ g.url }}</td>
+                                            <td>{{ g.username }}</td>
+                                            <td>{{ g.zone || '—' }}</td>
+                                            <td>{{ g.verify_ssl ? '✓' : '✗' }}</td>
+                                            <td>{{ g.is_default ? '★' : '' }}</td>
+                                            <td style="display:flex;gap:4px">
+                                                <button class="btn btn-outline btn-sm" @click="testGw(g.id)">測試</button>
+                                                <button v-if="auth.role === 'admin'" class="btn btn-outline btn-sm" @click="editGw(g)">編輯</button>
+                                                <button v-if="auth.role === 'admin'" class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteGw(g.id)">刪除</button>
+                                            </td>
+                                        </tr>
+                                        <tr v-if="!visibleGateways.length"><td class="settings-empty" colspan="7">{{ settingsSearch.trim() ? '查無符合的資料' : '尚無 Gateway 資料' }}</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
 
-                <!-- PG Reference Tables -->
-                <div class="kis-card">
-                    <div class="kis-card-head"><div class="kis-card-title">
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><ellipse cx="8" cy="3.5" rx="5.5" ry="1.8"/><path d="M2.5 3.5v9c0 1 2.5 1.8 5.5 1.8s5.5-.8 5.5-1.8v-9"/></svg>
-                        PG 連線 & 參照表
-                    </div></div>
-                    <div style="display:flex;gap:8px;margin-bottom:12px">
-                        <button class="btn btn-outline" @click="testPgConn" :disabled="pgConn.testing">
-                            {{ pgConn.testing ? '測試中…' : '測試 PG 連線' }}
-                        </button>
-                        <span :style="{ color: pgConn.status === 'connected' ? 'var(--ok)' : 'var(--ink-3)' }">{{ pgConn.statusText }}</span>
-                    </div>
-                    <div style="display:flex;gap:8px;flex-wrap:wrap">
-                        <button v-for="t in refTables" :key="t.key" class="btn btn-outline btn-sm" @click="loadRefTable(t.key)">
-                            {{ t.label }} ({{ refData[t.key]?.length || 0 }})
-                        </button>
-                    </div>
-                    <form v-if="canOperate && ['units','tb-profiles'].includes(activeRefTable)" class="filter-bar" style="margin-top:12px" @submit.prevent="saveMapping">
-                        <input class="input" v-model="refForm.key" required :placeholder="activeRefTable === 'units' ? 'Tag 關鍵字，如 KWH' : 'Profile 名稱，如 K61P1PMS-PMS-3F-PMS'">
-                        <input class="input" v-model="refForm.value" required :placeholder="activeRefTable === 'units' ? '單位，如 KWH' : '目標表，如 Zone6_K61_PMS'">
-                        <button class="btn btn-primary btn-sm" type="submit">儲存對照</button>
-                        <span>相同名稱會更新原對照。修改後請回到 PG Import 重新推導。</span>
-                    </form>
-                    <div v-if="activeRefTable" class="tbl-wrap" style="margin-top:12px">
-                        <table>
-                            <thead><tr><th v-for="col in refTableCols[activeRefTable]" :key="col">{{ col }}</th><th>操作</th></tr></thead>
-                            <tbody>
-                                <tr v-for="r in refData[activeRefTable]" :key="r.id">
-                                    <td v-for="col in refTableCols[activeRefTable]" :key="col">{{ r[col] }}</td>
-                                    <td><button v-if="canOperate" class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteRefRow(activeRefTable, r.id)">刪除</button></td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
+                        <section v-if="settingsSection === 'jobs' && canOperate" class="kis-card">
+                            <div class="kis-card-head">
+                                <div class="kis-card-title">Collector Job 管理</div>
+                                <input class="input settings-search" type="search" v-model="settingsSearch" aria-label="搜尋 Job" placeholder="搜尋 Job 或 Endpoint">
+                                <button v-if="auth.role === 'admin'" class="btn btn-primary btn-sm" @click="editJob()" :disabled="jobs.running !== null">新增 Job</button>
+                            </div>
+                            <div class="gw-hint">Endpoint ID 請依各支 Collector Job 的 .env 填寫。每個 Endpoint 只能啟用一支 Primary。測試會實際重載該 Job 的全部訂閱。</div>
+                            <div v-if="jobs.lastTest" class="banner" :class="jobs.lastTest.success ? 'ok' : 'err'" role="status">
+                                <div class="banner-body">
+                                    <h4>{{ jobs.lastTest.name }} · {{ jobs.lastTest.message }}</h4>
+                                    <p>測試時間 {{ jobs.lastTest.time }}
+                                        <span v-if="jobs.lastTest.connection"> · {{ jobs.lastTest.connection }}</span>
+                                        <span v-if="jobs.lastTest.http_status"> · HTTP {{ jobs.lastTest.http_status }}</span>
+                                        <span v-if="jobs.lastTest.elapsed_ms != null"> · {{ jobs.lastTest.elapsed_ms }} ms</span>
+                                        <span v-if="jobs.lastTest.total_tags != null"> · 共 {{ jobs.lastTest.total_tags }} 點</span>
+                                    </p>
+                                </div>
+                            </div>
+                            <div v-if="jobs.error" class="banner err">{{ jobs.error }}</div>
+                            <div v-else-if="!jobs.list.length" class="gw-hint">{{ jobs.loading ? '載入中…' : '尚未設定 Collector Job' }}</div>
+                            <div v-else-if="!visibleJobs.length" class="settings-empty">查無符合的資料</div>
+                            <div v-else class="tbl-wrap">
+                                <table>
+                                    <thead><tr><th>Job 名稱</th><th>Endpoint ID</th><th>目的資料庫</th><th>Reload URL</th><th>角色</th><th>狀態</th><th>備註</th><th>操作</th></tr></thead>
+                                    <tbody><tr v-for="j in visibleJobs" :key="j.id">
+                                        <td>{{ j.job_name }}</td><td class="td-mono">{{ j.endpoint_id }}</td>
+                                        <td>{{ dbLabel(j.db_type || 'auto') }}</td>
+                                        <td class="td-mono">{{ j.reload_url }}</td><td>{{ j.role === 'primary' ? 'Primary' : 'Standby' }}</td>
+                                        <td><span class="pill" :class="j.enabled ? 'pill-ok' : 'pill-muted'">{{ j.enabled ? '啟用' : '停用' }}</span></td>
+                                        <td>{{ j.description }}</td>
+                                        <td>
+                                            <div style="display:flex;align-items:center;gap:6px">
+                                                <button v-if="j.enabled && j.role === 'primary'" class="btn btn-outline btn-sm"
+                                                        :disabled="jobs.running !== null || jobs.loading || pgDerive.executing || delState.executing"
+                                                        @click="reloadCollector(j, true)">{{ jobs.running === j.id ? '重載中…' : '測試 Reload' }}</button>
+                                                <span v-else class="pill pill-muted">不可重載</span>
+                                                <template v-if="auth.role === 'admin'">
+                                                    <button class="btn btn-outline btn-sm" :disabled="jobs.running !== null" @click="editJob(j)">編輯</button>
+                                                    <button class="btn btn-outline btn-sm" :disabled="jobs.running !== null" style="color:var(--err)" @click="changeJob(j,true)">刪除</button>
+                                                </template>
+                                            </div>
+                                        </td>
+                                    </tr></tbody>
+                                </table>
+                            </div>
+                        </section>
 
-                <!-- Admin: User Management -->
-                <div v-if="auth.role === 'admin'" class="kis-card">
-                    <div class="kis-card-head">
-                        <div class="kis-card-title">
-                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><circle cx="6" cy="6" r="2.5"/><path d="M2 13c0-2 2-3.5 4-3.5s4 1.5 4 3.5"/><circle cx="11" cy="5" r="1.8"/><path d="M11 9c1.5 0 3 1 3 2.5"/></svg>
-                            使用者管理
-                        </div>
-                        <button class="btn btn-outline btn-sm" @click="showUserCreate = true">新增使用者</button>
-                    </div>
-                    <div class="tbl-wrap">
-                        <table>
-                            <thead><tr><th>帳號</th><th>顯示名稱</th><th>角色</th><th>狀態</th><th>操作</th></tr></thead>
-                            <tbody>
-                                <tr v-for="u in userList" :key="u.id">
-                                    <td>{{ u.username }}</td><td>{{ u.display_name }}</td>
-                                    <td><span class="pill pill-muted">{{ u.role }}</span></td>
-                                    <td><span class="pill" :class="u.is_active ? 'pill-ok' : 'pill-warn'">{{ u.is_active ? '啟用' : '停用' }}</span></td>
-                                    <td style="display:flex;gap:4px">
-                                        <button class="btn btn-outline btn-sm" @click="resetUserPw(u.id)">重設密碼</button>
-                                        <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteUser(u.id)">刪除</button>
-                                    </td>
-                                </tr>
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
+                        <!-- Gateway 對應表（棟別/園區 → Gateway） -->
+                        <section v-if="settingsSection === 'routes'" class="kis-card">
+                            <div class="kis-card-head">
+                                <div class="kis-card-title">
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:16px;height:16px"><circle cx="3.5" cy="8" r="1.5"/><circle cx="12.5" cy="3.5" r="1.5"/><circle cx="12.5" cy="12.5" r="1.5"/><path d="M5 8h2.5L11 4.5M7.5 8L11 11.5"/></svg>
+                                    Gateway 對應表（棟別/園區 → Gateway）
+                                </div>
+                                <input class="input settings-search" type="search" v-model="settingsSearch" aria-label="搜尋 Gateway 對應表" placeholder="搜尋棟別、園區或 Gateway">
+                                <button class="btn btn-outline btn-sm" @click="loadRoutes" :disabled="routeMap.loading">{{ routeMap.loading ? '載入中…' : '重新載入' }}</button>
+                            </div>
+                            <div class="gw-hint" style="margin-top:0">
+                                棟別優先於園區。系統會核對各 Gateway 的結構快取，若對應結果不一致，將阻擋該點位送出。
+                                <span v-if="gwList.length === 1">（目前只有 1 台 Gateway，不需設定。）</span>
+                            </div>
+                            <div v-if="routeMap.error" class="banner err" style="margin-bottom:12px">{{ routeMap.error }}</div>
+                            <div class="tbl-wrap">
+                                <table>
+                                    <thead><tr><th>類型</th><th>值</th><th>對應 Gateway</th><th v-if="auth.role === 'admin'">操作</th></tr></thead>
+                                    <tbody>
+                                        <tr v-for="r in visibleRoutes" :key="r.id">
+                                            <td><span class="pill" :class="r.match_type === 'site' ? 'pill-info' : 'pill-muted'">{{ r.match_type === 'site' ? '棟別 site' : '園區 zone' }}</span></td>
+                                            <td class="td-mono" style="font-weight:600">{{ r.match_value }}</td>
+                                            <td>{{ r.gateway_name }}</td>
+                                            <td v-if="auth.role === 'admin'" style="display:flex;gap:4px">
+                                                <button class="btn btn-outline btn-sm" @click="pickRoute(r.match_type, r.match_value, r.gateway_id)">編輯</button>
+                                                <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteRoute(r)">刪除</button>
+                                            </td>
+                                        </tr>
+                                        <tr v-if="!visibleRoutes.length && !routeMap.loading && !routeMap.error">
+                                            <td :colspan="auth.role === 'admin' ? 4 : 3" style="text-align:center;color:var(--ink-4)">{{ settingsSearch.trim() ? '查無符合的資料' : '尚無對應' }}</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                            <!-- 尚未對應：點一下帶入下方表單 -->
+                            <div class="route-unmapped">
+                                <div class="row">
+                                    <span style="min-width:150px">尚未對應的棟別（{{ routeMap.unmappedSites.length }}）</span>
+                                    <button v-for="v in routeMap.unmappedSites" :key="'s' + v" class="pill pill-warn chip-btn" :disabled="auth.role !== 'admin'" @click="pickRoute('site', v)" title="帶入新增表單">{{ v }}</button>
+                                    <span v-if="!routeMap.unmappedSites.length" style="color:var(--ink-4)">（無）</span>
+                                </div>
+                                <div class="row">
+                                    <span style="min-width:150px">尚未對應的園區（{{ routeMap.unmappedZones.length }}）</span>
+                                    <button v-for="v in routeMap.unmappedZones" :key="'z' + v" class="pill pill-warn chip-btn" :disabled="auth.role !== 'admin'" @click="pickRoute('zone', v)" title="帶入新增表單">{{ v }}</button>
+                                    <span v-if="!routeMap.unmappedZones.length" style="color:var(--ink-4)">（無）</span>
+                                </div>
+                            </div>
+                            <!-- 新增 / 修改（僅 admin） -->
+                            <div v-if="auth.role === 'admin'" class="route-form">
+                                <div class="lf-row">
+                                    <label for="route-type">類型</label>
+                                    <select class="select" id="route-type" v-model="routeMap.form.type">
+                                        <option value="site">棟別 site</option>
+                                        <option value="zone">園區 zone</option>
+                                    </select>
+                                </div>
+                                <div class="lf-row grow">
+                                    <label for="route-value">值</label>
+                                    <input class="input" id="route-value" ref="routeValueInput" v-model="routeMap.form.value" :list="'route-values-' + routeMap.form.type"
+                                           :placeholder="routeMap.form.type === 'site' ? '例: K18' : '例: A'" @keyup.enter="saveRoute">
+                                    <datalist id="route-values-site"><option v-for="v in routeMap.unmappedSites" :key="v" :value="v"></option></datalist>
+                                    <datalist id="route-values-zone"><option v-for="v in routeMap.unmappedZones" :key="v" :value="v"></option></datalist>
+                                </div>
+                                <div class="lf-row">
+                                    <label for="route-gateway">對應 Gateway</label>
+                                    <select class="select" id="route-gateway" v-model="routeMap.form.gatewayId">
+                                        <option :value="null">-- 選擇 Gateway --</option>
+                                        <option v-for="g in gwList" :key="g.id" :value="g.id">{{ g.name }}</option>
+                                    </select>
+                                </div>
+                                <button class="btn btn-primary" @click="saveRoute" :disabled="routeMap.saving">{{ routeMap.saving ? '儲存中…' : '儲存對應' }}</button>
+                                <div style="flex-basis:100%;font-size:12px;color:var(--ink-3)">同類型＋值已存在時會更新為新選的 Gateway。</div>
+                            </div>
+                            <div v-if="routeMap.formError" class="banner err" style="margin-top:10px;margin-bottom:0">{{ routeMap.formError }}</div>
+                            <div v-if="auth.role !== 'admin'" class="gw-hint" style="margin:10px 0 0">僅管理員（admin）可新增、修改或刪除對應。</div>
+                        </section>
 
-                <!-- Activity Log -->
-                <div v-if="auth.role === 'admin'" id="activity-log" class="kis-card" style="scroll-margin-top:90px">
-                    <div class="kis-card-head">
-                        <div class="kis-card-title">操作日誌</div>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap">
-                            <button class="btn btn-outline btn-sm" @click="filterLogs('gateway_error')">只看作業失敗</button>
-                            <button class="btn btn-outline btn-sm" @click="filterLogs('collector_reload')">只看 Reload</button>
-                            <button class="btn btn-outline btn-sm" @click="resetActivityLogs(); loadActivityLogs()">載入全部</button>
-                        </div>
+                        <!-- Admin: User Management -->
+                        <section v-if="settingsSection === 'users' && auth.role === 'admin'" class="kis-card">
+                            <div class="kis-card-head">
+                                <div class="kis-card-title">
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:16px;height:16px"><circle cx="6" cy="6" r="2.5"/><path d="M2 13c0-2 2-3.5 4-3.5s4 1.5 4 3.5"/><circle cx="11" cy="5" r="1.8"/><path d="M11 9c1.5 0 3 1 3 2.5"/></svg>
+                                    使用者管理
+                                </div>
+                                <input class="input settings-search" type="search" v-model="settingsSearch" aria-label="搜尋使用者" placeholder="搜尋帳號、姓名或角色">
+                                <button class="btn btn-primary btn-sm" @click="showUserCreate = true">新增使用者</button>
+                            </div>
+                            <div class="tbl-wrap">
+                                <table>
+                                    <thead><tr><th>帳號</th><th>顯示名稱</th><th>角色</th><th>狀態</th><th>操作</th></tr></thead>
+                                    <tbody>
+                                        <tr v-for="u in visibleUsers" :key="u.id">
+                                            <td>{{ u.username }}</td><td>{{ u.display_name }}</td>
+                                            <td><span class="pill pill-muted">{{ u.role }}</span></td>
+                                            <td><span class="pill" :class="u.is_active ? 'pill-ok' : 'pill-warn'">{{ u.is_active ? '啟用' : '停用' }}</span></td>
+                                            <td style="display:flex;gap:4px">
+                                                <button class="btn btn-outline btn-sm" @click="resetUserPw(u.id)">重設密碼</button>
+                                                <button class="btn btn-outline btn-sm" style="color:var(--err)" @click="deleteUser(u.id)">刪除</button>
+                                            </td>
+                                        </tr>
+                                        <tr v-if="!visibleUsers.length"><td class="settings-empty" colspan="5">查無符合的使用者</td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </section>
+
+                        <!-- Activity Log -->
+                        <section v-if="settingsSection === 'logs' && auth.role === 'admin'" id="activity-log" class="kis-card" style="scroll-margin-top:90px">
+                            <div class="kis-card-head">
+                                <div class="kis-card-title">操作日誌</div>
+                                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                                    <button class="btn btn-outline btn-sm" @click="filterLogs('gateway_error')">只看作業失敗</button>
+                                    <button class="btn btn-outline btn-sm" @click="filterLogs('collector_reload')">只看 Reload</button>
+                                    <button class="btn btn-outline btn-sm" @click="resetActivityLogs(); loadActivityLogs()">載入全部</button>
+                                </div>
+                            </div>
+                            <form class="filter-bar" @submit.prevent="loadActivityLogs()" @input="invalidateLogQuery">
+                                <select class="select" aria-label="操作類型" v-model="actLogs.action" @change="loadActivityLogs()">
+                                    <option value="">全部操作</option>
+                                    <option v-for="(label, key) in logActions" :value="key" :key="key">{{ label }}</option>
+                                </select>
+                                <input class="input" aria-label="日誌使用者" v-model="actLogs.username" placeholder="使用者帳號" style="width:150px">
+                                <input class="input" aria-label="搜尋日誌詳情" v-model="actLogs.keyword" maxlength="256"
+                                       placeholder="任務 ID、Gateway、Tag 或 HTTP 狀態碼" style="flex:1;min-width:230px">
+                                <button class="btn btn-primary" type="submit" :disabled="actLogs.loading">查詢</button>
+                            </form>
+                            <div aria-live="polite" class="task-note" v-if="actLogs.loading">查詢中…</div>
+                            <div role="alert" class="task-note" v-else-if="actLogs.error">{{ actLogs.error }}</div>
+                            <div class="task-note" v-else-if="!actLogs.queried">可從「歷史」選擇任務日誌，或輸入條件後查詢。</div>
+                            <div class="task-note" v-else-if="!actLogs.rows.length">查無符合的紀錄。舊任務或已清理的日誌可能沒有明細。</div>
+                            <template v-else>
+                                <div class="tbl-wrap">
+                                    <table>
+                                        <thead><tr><th>時間</th><th>使用者</th><th>動作</th><th>詳情</th></tr></thead>
+                                        <tbody>
+                                            <tr v-for="l in actLogs.rows" :key="l.id">
+                                                <td class="td-mono">{{ formatTime(l.created_at) }}</td>
+                                                <td>{{ l.username }}</td>
+                                                <td><span class="pill" :class="l.action === 'gateway_error' ? 'pill-err' : l.action === 'gateway_warning' ? 'pill-warn' : 'pill-muted'">{{ logActions[l.action] || l.action }}</span></td>
+                                                <td style="font-size:12px;min-width:290px;max-width:620px;white-space:normal;overflow-wrap:anywhere">{{ l.detail || '—' }}</td>
+                                            </tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div class="pager">
+                                    <button class="btn btn-outline btn-sm" @click="loadActivityLogs(actLogs.page - 1)" :disabled="actLogs.page <= 1">上一頁</button>
+                                    <span class="info">第 {{ actLogs.page }} / {{ Math.ceil(actLogs.total / actLogs.size) }} 頁 · 共 {{ actLogs.total }} 筆</span>
+                                    <button class="btn btn-outline btn-sm" @click="loadActivityLogs(actLogs.page + 1)" :disabled="actLogs.page * actLogs.size >= actLogs.total">下一頁</button>
+                                </div>
+                            </template>
+                        </section>
                     </div>
-                    <form class="filter-bar" @submit.prevent="loadActivityLogs()" @input="invalidateLogQuery">
-                        <select class="select" aria-label="操作類型" v-model="actLogs.action" @change="loadActivityLogs()">
-                            <option value="">全部操作</option>
-                            <option v-for="(label, key) in logActions" :value="key" :key="key">{{ label }}</option>
-                        </select>
-                        <input class="input" aria-label="日誌使用者" v-model="actLogs.username" placeholder="使用者帳號" style="width:150px">
-                        <input class="input" aria-label="搜尋日誌詳情" v-model="actLogs.keyword" maxlength="256"
-                               placeholder="任務 ID、Gateway、Tag 或 HTTP 狀態碼" style="flex:1;min-width:230px">
-                        <button class="btn btn-primary" type="submit" :disabled="actLogs.loading">查詢</button>
-                    </form>
-                    <div aria-live="polite" class="task-note" v-if="actLogs.loading">查詢中…</div>
-                    <div role="alert" class="task-note" v-else-if="actLogs.error">{{ actLogs.error }}</div>
-                    <div class="task-note" v-else-if="!actLogs.queried">可從「歷史」選擇任務日誌，或輸入條件後查詢。</div>
-                    <div class="task-note" v-else-if="!actLogs.rows.length">查無符合的紀錄。舊任務或已清理的日誌可能沒有明細。</div>
-                    <template v-else>
-                        <div class="tbl-wrap">
-                            <table>
-                                <thead><tr><th>時間</th><th>使用者</th><th>動作</th><th>詳情</th></tr></thead>
-                                <tbody>
-                                    <tr v-for="l in actLogs.rows" :key="l.id">
-                                        <td class="td-mono">{{ formatTime(l.created_at) }}</td>
-                                        <td>{{ l.username }}</td>
-                                        <td><span class="pill" :class="l.action === 'gateway_error' ? 'pill-err' : l.action === 'gateway_warning' ? 'pill-warn' : 'pill-muted'">{{ logActions[l.action] || l.action }}</span></td>
-                                        <td style="font-size:12px;min-width:290px;max-width:620px;white-space:normal;overflow-wrap:anywhere">{{ l.detail || '—' }}</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                        <div class="pager">
-                            <button class="btn btn-outline btn-sm" @click="loadActivityLogs(actLogs.page - 1)" :disabled="actLogs.page <= 1">上一頁</button>
-                            <span class="info">第 {{ actLogs.page }} / {{ Math.ceil(actLogs.total / actLogs.size) }} 頁 · 共 {{ actLogs.total }} 筆</span>
-                            <button class="btn btn-outline btn-sm" @click="loadActivityLogs(actLogs.page + 1)" :disabled="actLogs.page * actLogs.size >= actLogs.total">下一頁</button>
-                        </div>
-                    </template>
                 </div>
             </div>
         </main>
@@ -1440,7 +1506,7 @@
             <div style="display:flex;flex-direction:column;gap:12px;margin:16px 0">
                 <div class="lf-row"><label>名稱</label><input class="input" v-model="gwForm.name" placeholder="例: K8 廠區 GW"></div>
                 <div class="lf-row"><label>URL</label><input class="input" v-model="gwForm.url" placeholder="https://10.11.64.70:57412"></div>
-                <div class="lf-row"><label>帳號</label><input class="input" v-model="gwForm.username"></div>
+                <div class="lf-row"><label for="login-user">帳號</label><input class="input" v-model="gwForm.username"></div>
                 <div class="lf-row"><label>密碼</label><input class="input" type="password" v-model="gwForm.password" :placeholder="gwForm.editing ? '留空不更新' : ''"></div>
                 <div class="lf-row"><label>Zone</label><input class="input" v-model="gwForm.zone" placeholder="選填"></div>
                 <div style="display:flex;gap:16px">
@@ -1478,7 +1544,7 @@
         <div class="modal-box" style="max-width:400px">
             <h3>新增使用者</h3>
             <div style="display:flex;flex-direction:column;gap:12px;margin:16px 0">
-                <div class="lf-row"><label>帳號</label><input class="input" v-model="newUser.username"></div>
+                <div class="lf-row"><label for="login-user">帳號</label><input class="input" v-model="newUser.username"></div>
                 <div class="lf-row"><label>密碼</label><input class="input" v-model="newUser.password" type="password"></div>
                 <div class="lf-row"><label>顯示名稱</label><input class="input" v-model="newUser.displayName"></div>
                 <div class="lf-row"><label>角色</label>
@@ -1494,15 +1560,6 @@
 
     <!-- ============ Chat Widget ============ -->
     <template v-if="auth.token">
-        <!-- FAB 按鈕 -->
-        <button v-if="!chat.open" class="chat-fab" @click="chat.open = true" title="KIS 助理">
-            <div class="chat-pulse"></div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-                <circle cx="9" cy="10" r="0.8" fill="currentColor"/><circle cx="12" cy="10" r="0.8" fill="currentColor"/><circle cx="15" cy="10" r="0.8" fill="currentColor"/>
-            </svg>
-        </button>
-
         <!-- 聊天視窗 -->
         <div v-if="chat.open" class="chat-window">
             <div class="chat-header">
@@ -1706,6 +1763,9 @@
 </script>
 
 <script src="/static/vue.global.prod.js"></script>
+<script src="/static/js/art.js"></script>
+<script src="/static/js/topology.js"></script>
+<script src="/static/js/dashboard.js"></script>
 <script src="/static/js/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,39 @@
+.settings-layout{display:grid;grid-template-columns:230px minmax(0,1fr);align-items:start;gap:20px}
+.settings-menu{display:grid;padding:8px;gap:4px}
+.settings-menu button,.settings-refs button{padding:12px 14px;gap:12px;border-radius:6px;color:var(--muted);white-space:nowrap}
+.settings-menu button:hover,.settings-refs button:hover{background:var(--wash)}
+.settings-menu button[aria-current],.settings-refs button[aria-pressed=true]{color:var(--link);background:var(--brand-primary-soft)}
+.settings-menu svg,.settings-db svg{width:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.settings-menu button svg:last-child{margin-left:auto}
+.settings-workspace{min-width:0}
+.settings-db{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+.settings-db>div,.settings-toolbar,.settings-form,.settings-refs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.settings-db>div,.settings-form{padding:16px;background:var(--wash);border-radius:7px;border:1px solid var(--rule);overflow-wrap:anywhere}
+.settings-db svg{width:41px;color:var(--link)}
+.settings-db>div>div{flex:1;min-width:120px}
+.settings-db span{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+.settings-db span:is(.ok,.connected){color:var(--good)}
+.settings-db span:is(.err,.error){color:var(--bad)}
+.settings-workspace .settings-search{width:min(100%,245px);margin-left:auto}
+.settings-refs{gap:4px;padding-bottom:13px;border-bottom:1px solid var(--rule)}
+.settings-refs button{padding:9px 14px}
+.settings-toolbar{padding:15px 0}
+.settings-toolbar>div{margin-right:auto;display:flex;align-items:center;gap:10px}
+.settings-toolbar span,.settings-form span{color:var(--muted);font-size:13px}
+.settings-form{align-items:end;margin-bottom:15px}
+.settings-form label{flex:1 1 195px;font-weight:600}
+.settings-form input{margin-top:6px}
+.settings-form span{width:100%}
+.settings-empty{text-align:center;padding:32px;color:var(--muted)}
+.settings-workspace td:last-child button+button{margin-left:6px}
+@media(max-width:1050px){
+  .settings-layout{grid-template-columns:1fr;gap:15px}
+  .settings-menu{display:flex;overflow:auto}
+  .settings-menu button svg:last-child{display:none}
+}
+@media(max-width:760px){
+  .settings-db{grid-template-columns:1fr}
+  .settings-db>div{padding:12px;gap:8px}
+  .settings-menu button,.settings-refs button{padding:9px;gap:7px;font-size:13px}
+  .settings-workspace .settings-search{width:100%}
+}

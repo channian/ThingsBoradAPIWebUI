@@ -149,7 +149,7 @@ body.v3 {
   font-size: 13px;
   transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
 }
-.input:focus, .select:focus { outline: none; border-color: var(--azure); background: #FFFFFF; box-shadow: 0 0 0 3px var(--azure-soft); }
+.input:focus, .select:focus { outline: none; border-color: var(--azure); background: var(--panel); box-shadow: 0 0 0 3px var(--azure-soft); }
 .input::placeholder { color: var(--ink-4); }
 .input:disabled { background: var(--icy-soft); color: var(--ink-4); cursor: not-allowed; }
 .select { cursor: pointer; padding-right: 30px; appearance: none;
@@ -172,7 +172,7 @@ body.v3 {
 .btn-primary:hover { background: var(--azure-deep); border-color: var(--azure-deep); }
 .btn-accent { background: linear-gradient(180deg, var(--sky), var(--azure)); color: #FFFFFF; }
 .btn-accent:hover { filter: brightness(1.06); }
-.btn-outline { background: #FFFFFF; border-color: var(--line-2); color: var(--ink-1); }
+.btn-outline { background: var(--panel); border-color: var(--line-2); color: var(--ink-1); }
 .btn-outline:hover { border-color: var(--azure-line); color: var(--azure); }
 .btn-ghost { background: transparent; color: var(--ink-2); }
 .btn-ghost:hover { background: var(--icy-soft); color: var(--ink-1); }
@@ -375,7 +375,7 @@ tbody tr:hover { background: rgba(54, 122, 223, 0.035); }
 .lv3-diagram .cap { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 18px; }
 .lv3-flow { display: flex; align-items: center; }
 .lv3-node {
-  background: #FFFFFF; border: 1.4px solid var(--azure-line); border-radius: 10px; padding: 12px 15px; min-width: 96px;
+  background: var(--panel); border: 1.4px solid var(--azure-line); border-radius: 10px; padding: 12px 15px; min-width: 96px;
   box-shadow: 0 4px 14px rgba(57,73,136,.08); position: relative;
 }
 .lv3-node .nk { font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-4); }
@@ -426,7 +426,7 @@ tbody tr:hover { background: rgba(54, 122, 223, 0.035); }
   border: 1.5px solid var(--line-2); color: var(--ink-3);
   font-family: var(--font-mono); font-size: 12px; font-weight: 700;
   display: flex; align-items: center; justify-content: center;
-  background: #FFFFFF; transition: all 0.15s;
+  background: var(--panel); transition: all 0.15s;
 }
 .step-btn.active .step-num { border-color: var(--azure); background: var(--azure); color: #FFFFFF; }
 .step-btn.done .step-num { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
@@ -500,7 +500,7 @@ tr.row-warn td { background: rgba(217, 131, 36, 0.05); }
 tr.row-add td { background: rgba(54, 122, 223, 0.04); }
 .ed-custom { display: flex; gap: 4px; align-items: center; }
 .ed-custom .input { flex: 1; }
-.ed-back { border: 1px solid var(--line-2); background: #FFFFFF; border-radius: 6px; width: 24px; height: 26px; cursor: pointer; color: var(--ink-3); font-size: 11px; flex-shrink: 0; }
+.ed-back { border: 1px solid var(--line-2); background: var(--panel); border-radius: 6px; width: 24px; height: 26px; cursor: pointer; color: var(--ink-3); font-size: 11px; flex-shrink: 0; }
 .ed-back:hover { color: var(--azure); border-color: var(--azure-line); }
 
 /* rate limit */
@@ -542,7 +542,7 @@ tr.row-add td { background: rgba(54, 122, 223, 0.04); }
 .cond-acts { display: flex; gap: 4px; align-items: center; padding-bottom: 4px; }
 .cond-iconbtn {
   width: 28px; height: 28px; border-radius: 6px;
-  border: 1px solid var(--line-2); background: #FFFFFF;
+  border: 1px solid var(--line-2); background: var(--panel);
   color: var(--ink-3); font-size: 14px; cursor: pointer; transition: all 0.12s;
   display: flex; align-items: center; justify-content: center;
 }
@@ -569,20 +569,6 @@ mark.hl { background: rgba(79, 172, 229, 0.25); color: var(--azure-deep); paddin
 .empty-block .s { font-family: var(--font-mono); font-size: 11px; color: var(--ink-4); letter-spacing: 0.06em; }
 
 /* ============ Chat widget (light re-skin) ============ */
-.chat-fab {
-  position: fixed; bottom: 28px; right: 28px; z-index: 200;
-  width: 56px; height: 56px; border-radius: 50%;
-  background: linear-gradient(135deg, var(--sky), var(--azure));
-  border: none; cursor: pointer;
-  box-shadow: 0 8px 24px rgba(54, 122, 223, 0.4), 0 2px 8px rgba(53, 58, 76, 0.2);
-  display: flex; align-items: center; justify-content: center;
-  transition: all 0.2s;
-}
-.chat-fab:hover { transform: scale(1.08); box-shadow: 0 12px 32px rgba(54, 122, 223, 0.5); }
-.chat-fab svg { width: 28px; height: 28px; color: #FFFFFF; }
-.chat-pulse { position: absolute; inset: -4px; border-radius: 50%; border: 2px solid var(--azure); animation: pulse-ring 2s ease-out infinite; pointer-events: none; }
-@keyframes pulse-ring { 0% { transform: scale(0.95); opacity: 1; } 100% { transform: scale(1.2); opacity: 0; } }
-
 .chat-window {
   position: fixed; bottom: 28px; right: 28px; z-index: 200;
   width: 380px; height: 560px;
@@ -605,7 +591,7 @@ mark.hl { background: rgba(79, 172, 229, 0.25); color: var(--azure-deep); paddin
 .chat-actions { display: flex; gap: 6px; }
 .chat-btn-icon {
   width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--line-2);
-  background: #FFFFFF; color: var(--ink-3); cursor: pointer;
+  background: var(--panel); color: var(--ink-3); cursor: pointer;
   display: flex; align-items: center; justify-content: center; transition: all 0.12s;
 }
 .chat-btn-icon:hover { color: var(--azure); border-color: var(--azure-line); }
@@ -641,7 +627,7 @@ mark.hl { background: rgba(79, 172, 229, 0.25); color: var(--azure-deep); paddin
 .chat-quick-btn {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line-2);
-  background: #FFFFFF; color: var(--ink-1); font-family: inherit; font-size: 12.5px; font-weight: 500;
+  background: var(--panel); color: var(--ink-1); font-family: inherit; font-size: 12.5px; font-weight: 500;
   cursor: pointer; text-align: left; transition: all 0.12s;
 }
 .chat-quick-btn:hover { border-color: var(--azure-line); color: var(--azure-deep); background: var(--azure-soft); }
@@ -650,7 +636,7 @@ mark.hl { background: rgba(79, 172, 229, 0.25); color: var(--azure-deep); paddin
 .chat-footer { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line); background: var(--soft); }
 .chat-input {
   flex: 1; padding: 9px 12px;
-  background: #FFFFFF; border: 1px solid var(--line-2); border-radius: 8px;
+  background: var(--panel); border: 1px solid var(--line-2); border-radius: 8px;
   color: var(--ink-1); font-family: inherit; font-size: 13px;
   transition: border-color 0.15s, box-shadow 0.15s;
 }

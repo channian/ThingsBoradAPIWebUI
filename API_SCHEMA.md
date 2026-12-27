@@ -53,6 +53,7 @@
 6. [IO Mapping](#6-io-mapping)
 7. [Kepware Gateway 管理 + 批次刪除](#7-kepware-gateway-管理--批次刪除)
 8. [設定管理（Config，legacy）](#8-設定管理configlegacy)
+9. [系統總覽](#9-系統總覽)
 
 ---
 
@@ -2308,6 +2309,27 @@ v3 UI 已不使用此套設定，屬遺留端點）。**本節全部端點皆需
 刪除映射規則。
 
 ---
+
+## 9. 系統總覽
+
+### GET /api/dashboard
+
+需登入，無參數。快照只讀取 KIS 主庫與 Collector 設定庫，無建點、連線測試、同步結構或重載。近期任務另讀 `GET /api/history`。
+
+| 欄位 | 意義 |
+|---|---|
+| `tag_count` | KIS 正式 tags 筆數。首次匯入前為 0。 |
+| `pending` | `kw`、`pg`、`scale` 各自統計暫存表 pending 筆數，Scale 只計啟用列。`reload` 為待重載的不同 Job 數。各類可能重疊。 |
+| `jobs[]` | 啟用的 Primary，含 `id, job_name, endpoint_id, db_type`。不含網址或憑證。 |
+| `collector_status` | `ok` 已讀取、`disabled` 未設定、`unavailable` 讀取失敗、`restricted` 無權查看。此欄不代表採集狀態。 |
+| `gateways[]` | `id, name, zone, synced_at, channels`，時間為快取最新 ISO 時間，無紀錄為 null。 |
+| `channels[]` | `name, shared, devices, sites, targets, warnings`。`shared` 表示多台有同名頻道。`devices[]` 含 `name, groups`。 |
+| `targets[]` | 已確認的 `target_table, endpoint_id, job_id, job_name, db_type`。PG 裸表名與 Oracle 完整表名分開核對。 |
+| `warnings[]` | 頂層列出設定庫讀取問題或未能對應頻道的訂閱數。頻道內列出路由、路徑、表名或 Job 問題。 |
+
+只有 admin、operator 可核對 Collector。其餘登入角色回傳 `restricted`、`pending.reload=null`、空的 jobs、sites、targets。主庫無法讀取回 503。設定庫讀取失敗仍回 200 與快取。未登入回 401。
+
+對照會分批讀啟用的 Collector 訂閱，用正式表同名點的棟別與園區解析 Gateway，核對完整訂閱路徑及 `table_endpoint_map`。未確認的路徑不會推測目標。兩個資料庫各自使用唯讀快照，異動期間可能有時間差。
 
 ## 錯誤回應格式
 

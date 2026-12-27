@@ -159,7 +159,7 @@ createApp({
             userList.value = []; resetActivityLogs()
             Object.keys(refData).forEach(k => delete refData[k]); activeRefTable.value = null
             chat.messages = []; chat.open = false
-            importStep.value = 0; activeTab.value = 'import'
+            importStep.value = 0; activeTab.value = 'home'
         }
 
         // ── Clock ──
@@ -168,14 +168,65 @@ createApp({
 
         // ── Tabs ──
         const tabs = [
-            { id: 'import', label: '匯入', icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" style="width:15px;height:15px"><path d="M8 11V3m0 0L5 6m3-3l3 3M3 13h10"/></svg>' },
-            { id: 'delete', label: '刪除', icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:15px;height:15px"><path d="M3 5h10M6 5V3.5C6 3 6.5 2.5 7 2.5h2c.5 0 1 .5 1 1V5M5 5l.5 8c0 .5.5 1 1 1h3c.5 0 1-.5 1-1L11 5"/></svg>' },
-            { id: 'query', label: '查詢', icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="width:15px;height:15px"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L13.5 13.5"/></svg>' },
-            { id: 'iomap', label: 'IO Map', icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:15px;height:15px"><circle cx="3.5" cy="4" r="1.5"/><circle cx="3.5" cy="12" r="1.5"/><circle cx="12.5" cy="8" r="1.5"/><path d="M5 4h2.5L11 8M5 12h2.5L11 8"/></svg>' },
-            { id: 'history', label: '歷史', icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" style="width:15px;height:15px"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5L10.5 10"/></svg>' },
-            { id: 'settings', label: '設定', icon: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" style="width:15px;height:15px"><circle cx="8" cy="8" r="2.2"/><path d="M8 1v2M8 13v2M3.5 3.5l1.5 1.5M11 11l1.5 1.5M1 8h2M13 8h2M3.5 12.5L5 11M11 5l1.5-1.5"/></svg>' },
+            { id: 'home', label: '系統總覽' },
+            { id: 'import', label: '匯入建點' },
+            { id: 'delete', label: '批次刪除' },
+            { id: 'query', label: '點位查詢' },
+            { id: 'iomap', label: 'IO Map' },
+            { id: 'history', label: '任務歷史' },
+            { id: 'settings', label: '系統設定' },
         ]
-        const activeTab = ref('import')
+        const activeTab = ref('home')
+        const overview = ref(null)
+        const dark = ref(localStorage.getItem('kis_theme') === 'dark')
+        function toggleTheme() {
+            dark.value = !dark.value
+            localStorage.setItem('kis_theme', dark.value ? 'dark' : 'light')
+        }
+        watch(dark, value => {
+            document.documentElement.dataset.theme = value ? 'dark' : 'light'
+        }, { immediate: true })
+
+        // 導覽只切換畫面。建點、預演、寫入與重載均由原操作頁確認。
+        function navigate(dest, value) {
+            const [page, step, sub] = dest.split('/')
+            if (page === 'add') {
+                const index = Number(step || 0)
+                if (!Number.isInteger(index) || !importSteps[index]) return
+                activeTab.value = 'import'
+                if (index === importStep.value && index === 5 && canOperate.value) loadJobs()
+                importStep.value = index
+            } else if (page === 'settings' && step) {
+                openSettings(step, sub)
+            } else if (page === 'tagSearch') {
+                activeTab.value = 'query'
+                dbQuery.conditions = [{ field: 'tagname', op: 'contains', value }]
+                searchTags(true)
+            } else if (page === 'topology' || tabs.some(t => t.id === page)) {
+                activeTab.value = page
+            }
+        }
+        watch(activeTab, tab => {
+            if (!auth.token) return
+            nextTick(() => {
+                document.querySelector('.kis-nav [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                window.scrollTo(0, 0)
+                document.querySelector('main')?.focus({ preventScroll: true })
+            })
+        })
+        function keyboardNav(e) {
+            if (!auth.token || e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
+                e.target.closest('input, textarea, select, [contenteditable]') ||
+                document.querySelector('dialog[open], .modal-overlay')) return
+            if (e.key === '/') {
+                e.preventDefault()
+                overview.value?.openSearch()
+            } else if (/^[1-7]$/.test(e.key)) {
+                navigate(tabs[Number(e.key) - 1].id)
+            }
+        }
+        onMounted(() => window.addEventListener('keydown', keyboardNav))
+        Vue.onUnmounted(() => window.removeEventListener('keydown', keyboardNav))
 
         // ── Gateway Management ──
         const gwList = ref([])
@@ -426,7 +477,7 @@ createApp({
         })
         watch(importStep, step => {
             if (step === 1) loadStaging()
-            if (step === 5) loadJobs()
+            if (step === 5 && canOperate.value) loadJobs()
         })
 
         async function loadStaging() {
@@ -1378,14 +1429,47 @@ createApp({
             } finally { pgConn.testing = false }
         }
 
+        // 設定用單一工作區，各入口都走同一份角色清單。
+        const settingsSection = ref('pg')
+        const settingsSections = computed(() => [
+            { key: 'pg', label: 'PG 連線與參照表', path: 'M3 4h18v16H3z M3 10h18 M10 10v10' },
+            { key: 'gateways', label: 'Kepware Gateway', path: 'M8 3h8v5H8z M2 16h7v5H2z M15 16h7v5h-7z M12 8v4 M5 16v-4h14v4' },
+            { key: 'routes', label: 'Gateway 對應表', path: 'M9 6h12M9 12h12M9 18h12M3 5l1 1 2-2M3 11l1 1 2-2M3 17l1 1 2-2' },
+            ...(canOperate.value ? [
+                { key: 'jobs', label: 'Collector Job', path: 'M3 11a9 9 0 0 1 15-6l3 3m0-6v6h-6M21 13a9 9 0 0 1-15 6l-3-3m0 6v-6h6' },
+            ] : []),
+            ...(auth.role === 'admin' ? [
+                { key: 'users', label: '使用者管理', path: 'M16 8a4 4 0 1 0-8 0 4 4 0 0 0 8 0M4 21v-2a8 6 0 0 1 16 0v2' },
+                { key: 'logs', label: '操作日誌', path: 'M3 10A9 9 0 1 1 4.5 17M3 4v6h6M12 7v5l3 2' },
+            ] : []),
+        ])
+        const settingsSearch = ref('')
+        function openSettings(section = 'pg', refKey = '') {
+            if (!auth.token || !settingsSections.value.some(item => item.key === section)) return
+            settingsSection.value = section
+            settingsSearch.value = ''
+            activeTab.value = 'settings'
+            if (section === 'pg' && refKey) loadRefTable(refKey)
+            nextTick(() => document.querySelector('.settings-menu [aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+        }
+
+        function searchSettings(rows, fields) {
+            const term = settingsSearch.value.trim().toLowerCase()
+            return term ? rows.filter(row => fields.some(field => String(row[field] ?? '').toLowerCase().includes(term))) : rows
+        }
+        const visibleGateways = computed(() => searchSettings(gwList.value, ['name', 'url', 'username', 'zone']))
+        const visibleRoutes = computed(() => searchSettings(routeMap.list, ['match_value', 'gateway_name', 'match_type']))
+        const visibleJobs = computed(() => searchSettings(jobs.list, ['job_name', 'endpoint_id', 'db_type', 'reload_url', 'role', 'description']))
+        const visibleUsers = computed(() => searchSettings(userList.value, ['username', 'display_name', 'role']))
+
         // ── Settings: Reference Tables ──
         const refTables = [
-            { key: 'locations', label: 'Location' },
-            { key: 'ownerships', label: 'Ownership' },
-            { key: 'devices', label: 'Device' },
-            { key: 'systems', label: 'System' },
-            { key: 'tb-profiles', label: '目標表對照（TB Profile）' },
-            { key: 'units', label: '單位對照' },
+            { key: 'tb-profiles', table: 'tb_device_profile', label: '目標表對照' },
+            { key: 'units', table: 'collector_unit_map', label: '單位對照' },
+            { key: 'locations', table: 'location_config', label: 'Location' },
+            { key: 'ownerships', table: 'ownership_config', label: 'Ownership' },
+            { key: 'devices', table: 'device_config', label: 'Device' },
+            { key: 'systems', table: 'system_config', label: 'System' },
         ]
         const refData = reactive({})
         const activeRefTable = ref(null)
@@ -1397,40 +1481,101 @@ createApp({
             'tb-profiles': ['id', 'name', 'description'],
             units: ['id', 'keyword', 'unit'],
         }
-        const refForm = reactive({ key: '', value: '' })
+        const refLabels = {
+            id: 'ID', bu: 'BU', site: '棟別', zone: '園區', department: '部門', data_owner: '資料負責人',
+            device_name: '設備名稱', driver_type: '驅動類型', system_code: '系統代碼', system_name: '系統名稱',
+            name: 'Device Profile', description: 'TagSystem 目標表', keyword: 'Tag 關鍵字', unit: '單位',
+        }
+        const refForm = reactive({ key: '', value: '', open: false, editing: false })
+        const refList = reactive({ page: 1, size: 10, error: '', busy: false, saving: false })
+        const refTitle = computed(() => refTables.find(t => t.key === activeRefTable.value)?.label)
+        const refEditable = computed(() => canOperate.value && ['units', 'tb-profiles'].includes(activeRefTable.value))
+        const refRows = computed(() => searchSettings(refData[activeRefTable.value] || [], refTableCols[activeRefTable.value]))
+        const refPages = computed(() => Math.max(1, Math.ceil(refRows.value.length / refList.size)))
+        const refPageRows = computed(() => refRows.value.slice((refList.page - 1) * refList.size, refList.page * refList.size))
+        watch(settingsSearch, () => { refList.page = 1 })
+        let refRequest = 0
+        function editMapping(row = null) {
+            if (!refEditable.value || refList.saving) return
+            Object.assign(refForm, { open: true, editing: !!row,
+                key: row?.keyword ?? row?.name ?? '', value: row?.unit ?? row?.description ?? '' })
+            nextTick(() => document.querySelector('.settings-form input:not([readonly])')?.focus())
+        }
         async function saveMapping() {
             const key = activeRefTable.value
             const name = refForm.key.trim(), value = refForm.value.trim()
-            if (!name || !value) return
+            if (!refEditable.value || refList.saving || !name || !value) return
             const body = key === 'units' ? { keyword: name, unit: value } : { name, description: value }
+            const seq = refRequest
+            refList.saving = true
             try {
                 const resp = await fetch(`/api/pg/ref/${key}`, {
                     method: 'POST', headers: _headers(), body: JSON.stringify(body),
                 })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
-                await loadRefTable(key)
-            } catch (e) { alert('儲存失敗：' + e.message) }
+                if (seq === refRequest) await loadRefTable(key)
+            } catch (e) {
+                if (seq === refRequest) alert('儲存失敗：' + e.message)
+            } finally { if (seq === refRequest) refList.saving = false }
         }
 
         async function loadRefTable(key) {
-            refForm.key = refForm.value = ''
+            if (!auth.token || !refTables.some(t => t.key === key)) return
+            const seq = ++refRequest
+            Object.assign(refForm, { key: '', value: '', open: false, editing: false })
+            if (activeRefTable.value !== key) {
+                settingsSearch.value = ''
+                refList.page = 1
+            }
             activeRefTable.value = key
+            Object.assign(refList, { busy: true, saving: false, error: '' })
             try {
                 const resp = await fetch(`/api/pg/ref/${key}`, { headers: _headers() })
-                if (resp.ok) refData[key] = await resp.json()
-            } catch (e) { console.error(`載入 ${key} 失敗:`, e) }
+                if (!resp.ok) throw new Error(await _respDetail(resp))
+                const rows = await resp.json()
+                if (seq !== refRequest) return
+                // 新舊環境的 Ownership 欄位分別為 owner 及 data_owner。
+                refData[key] = key === 'ownerships'
+                    ? rows.map(row => ({ ...row, data_owner: row.data_owner ?? row.owner }))
+                    : rows
+                refList.page = Math.min(refList.page, refPages.value)
+            } catch (e) {
+                if (seq === refRequest) refList.error = '載入參照表失敗，' + e.message
+            } finally { if (seq === refRequest) refList.busy = false }
         }
 
-        async function deleteRefRow(table, id) {
-            if (!confirm('確定刪除此筆資料？')) return
+        // 初次進入才查詢所需的表，快速切表或登出後忽略舊回應。
+        watch([activeTab, settingsSection], ([tab, section]) => {
+            if (tab === 'settings' && section === 'pg' && !activeRefTable.value) loadRefTable('tb-profiles')
+        })
+        watch(() => auth.token, () => {
+            refRequest++
+            settingsSection.value = 'pg'
+            settingsSearch.value = ''
+            Object.assign(refForm, { key: '', value: '', open: false, editing: false })
+            Object.assign(refList, { page: 1, error: '', busy: false, saving: false })
+        })
+
+        async function deleteRefRow(key, row) {
+            const table = refTables.find(t => t.key === key)?.table
+            if (!table || !canOperate.value || refList.saving || activeRefTable.value !== key || row.id == null) return
+            const fields = refTableCols[key].map(c => refLabels[c] + '：' + (row[c] ?? '—')).join('\n')
+            if (!confirm(`確定刪除「${refTitle.value}」表中的這筆資料？此操作無法復原。\n\n${fields}`)) return
+            const seq = refRequest
+            refList.saving = true
             try {
                 const resp = await fetch('/api/pg/ref/delete', {
                     method: 'POST', headers: _headers(),
-                    body: JSON.stringify({ table: ({ units: 'collector_unit_map', 'tb-profiles': 'tb_device_profile' })[table] || table, id }),
+                    body: JSON.stringify({ table, id: row.id }),
                 })
                 if (!resp.ok) throw new Error(await _respDetail(resp))
-                if (activeRefTable.value) loadRefTable(activeRefTable.value)
-            } catch (e) { alert('刪除失敗: ' + e.message) }
+                const result = await resp.json()
+                if (seq !== refRequest) return
+                if (!result.success) alert('資料已不存在，將重新載入參照表。')
+                await loadRefTable(key)
+            } catch (e) {
+                if (seq === refRequest) alert('刪除失敗，' + e.message)
+            } finally { if (seq === refRequest) refList.saving = false }
         }
 
         // ── 作業佇列（各 Gateway 目前的佇列：第 0 個＝執行中，其後排隊中）──
@@ -1646,7 +1791,7 @@ createApp({
             if (auth.role !== 'admin') return
             resetActivityLogs()
             actLogs.keyword = 'task=' + taskId
-            activeTab.value = 'settings'
+            openSettings('logs')
             loadActivityLogs()
             nextTick(() => document.getElementById('activity-log')?.scrollIntoView({ block: 'start' }))
         }
@@ -1736,13 +1881,13 @@ createApp({
 
         // 切到設定頁時重新載入對應表，「尚未對應」清單才會反映剛改過的參照表
         watch(activeTab, (tab) => { if (tab === 'history' && auth.token) loadHistory() })
-        watch(activeTab, (tab) => { if (tab === 'settings' && auth.token) { loadRoutes(); loadJobs() } })
+        watch(activeTab, (tab) => { if (tab === 'settings' && auth.token) { loadRoutes(); if (canOperate.value) loadJobs() } })
 
         if (auth.token) _initAfterLogin()
 
         return {
             auth, loginForm, doLogin, doLogout, clock,
-            tabs, activeTab,
+            tabs, activeTab, overview, icon: window.KisArt.icon, navigate, dark, toggleTheme, apiHeaders: _authHeader,
             gwList, selectedGwId, selectedGw, gwForm, canOperate,
             loadGateways, saveGw, editGw, deleteGw, testGw,
             structureSync, syncStructure,
@@ -1760,7 +1905,9 @@ createApp({
             QUERY_FIELDS, QUERY_OPS, dbQuery, addCondition, removeCondition, searchTags, exportTags,
             ioMapping, executeIoMapping, downloadIoMapping,
             historyList, loadHistory,
-            pgConn, testPgConn,
+            pgConn, testPgConn, openSettings, settingsSection, settingsSections, settingsSearch, clearGatewayForm: _resetGwForm,
+            visibleGateways, visibleJobs, visibleRoutes, visibleUsers,
+            refList, refRows, refPages, refPageRows, refEditable, editMapping, refTitle, refLabels,
             refTables, refData, activeRefTable, refTableCols, loadRefTable, deleteRefRow, refForm, saveMapping,
             queuePanel, TASK_TYPE_LABELS, openQueuePanel, closeQueuePanel, loadQueue, queueStateText, cancelQueuedTask,
             routeMap, routeValueInput, loadRoutes, saveRoute, deleteRoute, pickRoute,
@@ -1771,4 +1918,4 @@ createApp({
             formatTime, statusKind,
         }
     }
-}).component('task-panel', TaskPanel).mount('#app')
+}).component('task-panel', TaskPanel).component('kis-dashboard', window.KisDashboard).mount('#app')

@@ -36,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from app.task_manager import TaskManager, _smart_get
-from app import gateway_audit, import_preview, pg_sync, reload_queue, tag_delete
+from app import dashboard, gateway_audit, import_preview, pg_sync, reload_queue, tag_delete
 from app.tag_delete import DeleteError
 from app.config_manager import ConfigManager
 from app.pg_client import PGClient
@@ -967,7 +967,19 @@ async def upload_csv(file: UploadFile = File(...),
     }
 
 
-# ── API: 歷史紀錄 ─────────────────────────────────────
+# ── API: 系統總覽及歷史紀錄 ─────────────────────────────────────
+
+@app.get("/api/dashboard")
+def dashboard_summary(user: dict = Depends(get_current_user)):
+    """總覽僅讀取結構快取及點位資料，不對 Gateway 或 Job 發出請求。"""
+    try:
+        if user.get("role") in ("admin", "operator"):
+            return dashboard.overview(pg_client)
+        return dashboard.overview(pg_client, include_collector=False)
+    except Exception as exc:
+        log.warning("[dashboard] 讀取總覽失敗 (%s)", type(exc).__name__)
+        raise HTTPException(503, "無法讀取系統總覽，請檢查主庫連線與資料表權限。") from exc
+
 
 @app.get("/api/history")
 async def get_history(user: dict = Depends(get_current_user)):

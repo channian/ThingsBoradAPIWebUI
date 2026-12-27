@@ -1,0 +1,113 @@
+<svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="kepware-context-map-title kepware-context-map-desc">
+<title id="kepware-context-map-title">圖控系列專案脈絡圖</title>
+<desc id="kepware-context-map-desc">KIS 建點管理經 Kepware API Gateway 在 KEPServerEX 建點並寫入 PostgreSQL 點位主檔，Collector 依清單以 OPC UA 訂閱讀值寫入 TimescaleDB 或 Oracle供下游使用，Kepware Monitor 以 OPC UA 監控並透過 Gateway 定期備份專案。</desc>
+<defs>
+<marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+<marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+<marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#f5f5f5"/>
+<path d="M272,144 H358" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<rect x="298.0" y="124" width="36" height="12" rx="2" fill="#f5f5f5"/><text x="316" y="133" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#bf4520" text-anchor="middle" letter-spacing="0.1em">REST</text>
+<path d="M584,144 H776 Q784,144 784,152 V286" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+<rect x="636.0" y="124" width="88" height="12" rx="2" fill="#f5f5f5"/><text x="680" y="133" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#bf4520" text-anchor="middle" letter-spacing="0.1em">CONFIG/OPC UA</text>
+<path d="M160,192 V286" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="172" y="232" width="56" height="16" rx="2" fill="#f5f5f5"/><text x="176" y="244" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#5a6580" text-anchor="start" letter-spacing="0">寫入主檔</text>
+<path d="M272,176 H308 Q316,176 316,184 V504 Q316,512 324,512 H358" fill="none" stroke="#2e5aa8" stroke-width="1" marker-end="url(#arrow-link)" stroke-dasharray="5,4"/>
+<rect x="258" y="436" width="48" height="12" rx="2" fill="#f5f5f5"/><text x="302" y="445" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#2e5aa8" text-anchor="end" letter-spacing="0.1em">RELOAD</text>
+<path d="M160,384 V536 Q160,544 168,544 H358" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="172" y="452" width="56" height="16" rx="2" fill="#f5f5f5"/><text x="176" y="464" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#5a6580" text-anchor="start" letter-spacing="0">點位清單</text>
+<path d="M672,352 H480 Q472,352 472,360 V478" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="484" y="412" width="64" height="12" rx="2" fill="#f5f5f5"/><text x="488" y="421" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="start" letter-spacing="0.1em">OPC UA 訂閱</text>
+<path d="M984,336 H898" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="916.0" y="316" width="48" height="12" rx="2" fill="#f5f5f5"/><text x="940" y="325" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.1em">OPC UA</text>
+<path d="M1096,288 V184 Q1096,176 1088,176 H792 a8,8 0 0,0 -16,0 H586" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="1108" y="224" width="92" height="16" rx="2" fill="#f5f5f5"/><text x="1112" y="236" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#5a6580" text-anchor="start" letter-spacing="0">定期備份・事件</text>
+<path d="M584,528 H670" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="610.0" y="500" width="36" height="12" rx="2" fill="#f5f5f5"/><text x="628" y="509" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.1em">SINK</text>
+<path d="M896,528 H982" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+<rect x="924.0" y="500" width="32" height="16" rx="2" fill="#f5f5f5"/><text x="940" y="512" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#5a6580" text-anchor="middle" letter-spacing="0">讀取</text>
+<g>
+<rect x="48" y="96" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="48" y="96" width="224" height="96" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="60" y="108" width="30" height="14" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8"/>
+<text x="75.0" y="118" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">WEB</text>
+<text x="60" y="144" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">KIS 建點管理</text>
+<text x="60" y="163" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">ThingsBoradAPIWebUI</text>
+<text x="60" y="181" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">CSV 六步驟匯入・批次刪除</text>
+</g>
+<g>
+<rect x="360" y="96" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="360" y="96" width="224" height="96" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1.4"/>
+<rect x="372" y="108" width="30" height="14" rx="2" fill="none" stroke="#bf4520" stroke-width="0.8"/>
+<text x="387.0" y="118" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#bf4520" text-anchor="middle" letter-spacing="0.12em">API</text>
+<text x="372" y="144" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">Kepware API Gateway</text>
+<text x="372" y="163" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">KepwareAPIWeb</text>
+<text x="372" y="181" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">JWT・限流・稽核・備份</text>
+</g>
+<g>
+<rect x="672" y="288" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="672" y="288" width="224" height="96" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1"/>
+<rect x="684" y="300" width="48" height="14" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8"/>
+<text x="708.0" y="310" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">SERVER</text>
+<text x="684" y="336" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">KEPServerEX × N</text>
+<text x="684" y="355" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">:57412 / :49320</text>
+<text x="684" y="373" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">多台，依棟別/園區路由</text>
+</g>
+<g>
+<rect x="48" y="288" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="48" y="288" width="224" height="96" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+<rect x="60" y="300" width="24" height="14" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8"/>
+<text x="72.0" y="310" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">DB</text>
+<text x="60" y="336" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">PostgreSQL 點位主檔</text>
+<text x="60" y="355" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">tags / table_endpoint_map</text>
+<text x="60" y="373" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">建點結果與採集清單</text>
+</g>
+<g>
+<rect x="360" y="480" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="360" y="480" width="224" height="96" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="372" y="492" width="30" height="14" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8"/>
+<text x="387.0" y="502" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">JOB</text>
+<text x="372" y="528" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">Collector 轉拋 JOB</text>
+<text x="372" y="547" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">20190418 / collector</text>
+<text x="372" y="565" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">每台 Kepware 一份・/reload</text>
+</g>
+<g>
+<rect x="984" y="288" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="984" y="288" width="224" height="96" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+<rect x="996" y="300" width="54" height="14" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8"/>
+<text x="1023.0" y="310" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">SERVICE</text>
+<text x="996" y="336" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">Kepware Monitor</text>
+<text x="996" y="355" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">KepwareMonitorOPC</text>
+<text x="996" y="373" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">告警・事件・定期專案備份</text>
+</g>
+<g>
+<rect x="672" y="480" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="672" y="480" width="224" height="96" rx="6" fill="#ececec" stroke="#2d3142" stroke-width="1"/>
+<rect x="684" y="492" width="24" height="14" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8"/>
+<text x="696.0" y="502" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">DB</text>
+<text x="684" y="528" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">時序目標庫</text>
+<text x="684" y="547" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">TimescaleDB / Oracle</text>
+<text x="684" y="565" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">依 target_table 分廠區表</text>
+</g>
+<g>
+<rect x="984" y="480" width="224" height="96" rx="6" fill="#f5f5f5"/>
+<rect x="984" y="480" width="224" height="96" rx="6" fill="#f5f5f5" stroke="#4f5d75" stroke-width="1"/>
+<rect x="996" y="492" width="60" height="14" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8"/>
+<text x="1026.0" y="502" font-family="'Geist Mono',ui-monospace,monospace" font-size="8" fill="#5a6580" text-anchor="middle" letter-spacing="0.12em">CONSUMER</text>
+<text x="996" y="528" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="15" font-weight="600" fill="#2d3142">下游應用</text>
+<text x="996" y="547" font-family="'Geist Mono',ui-monospace,monospace" font-size="10" fill="#5a6580">ASEJOBS / vocdatatrs</text>
+<text x="996" y="565" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">水情・EnMS・VOC 轉拋</text>
+</g>
+<line x1="48" y1="670" x2="1232" y2="670" stroke="rgba(45,49,66,0.12)"/>
+<line x1="48" y1="692" x2="76" y2="692" stroke="#4f5d75" stroke-width="1.4"/>
+<text x="84" y="696" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">資料/呼叫</text>
+<line x1="212" y1="692" x2="240" y2="692" stroke="#bf4520" stroke-width="1.4"/>
+<text x="248" y="696" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">人員建點路徑</text>
+<line x1="376" y1="692" x2="404" y2="692" stroke="#2e5aa8" stroke-width="1.4" stroke-dasharray="5,4"/>
+<text x="412" y="696" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">Webhook</text>
+<rect x="540" y="684" width="24" height="16" rx="3" fill="rgba(191,69,32,0.08)" stroke="#bf4520"/>
+<text x="572" y="696" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">樞紐</text>
+<rect x="704" y="684" width="24" height="16" rx="3" fill="#ececec" stroke="#2d3142"/>
+<text x="736" y="696" font-family="'Geist','Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif" font-size="12" fill="#4f5d75">資料庫</text>
+</svg>
